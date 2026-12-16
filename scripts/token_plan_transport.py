@@ -18,14 +18,19 @@ __all__ = ["OpenRouter", "Refused"]
 
 _HOST = "openrouter.ai"
 _PREFIX = "/api/v1"
-_TIMEOUT_SECONDS = 15
+_GET_TIMEOUT_SECONDS = 5
+_POST_TIMEOUT_SECONDS = 15
 _MAX_REQUEST_BYTES = 16 * 1024
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _BEARER = re.compile(r"[A-Za-z0-9._~-]{1,256}")
 
 
 class Refused(ValueError):
-    """A transport failure identified only by a fixed code."""
+    """A fixed failure code with an optional HTTP status."""
+
+    def __init__(self, code, *, status=None):
+        super().__init__(code)
+        self.status = status if code == "http_status" and type(status) is int else None
 
 
 def _check_model(model):
@@ -115,7 +120,7 @@ def _decode(raw):
 
 def _read_response(response):
     if response.status != 200:
-        raise Refused("http_status")
+        raise Refused("http_status", status=response.status)
     media_type = (
         response.getheader("Content-Type", "").partition(";")[0].strip().lower()
     )
@@ -200,11 +205,12 @@ class OpenRouter:
             headers["Content-Type"] = "application/json"
 
         # http.client opens a direct socket and has no redirect handler.
+        timeout = _GET_TIMEOUT_SECONDS if method == "GET" else _POST_TIMEOUT_SECONDS
         try:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             context.load_default_certs()
             with closing(
-                HTTPSConnection(_HOST, timeout=_TIMEOUT_SECONDS, context=context)
+                HTTPSConnection(_HOST, timeout=timeout, context=context)
             ) as conn:
                 conn.set_debuglevel(0)
                 conn.request(method, _PREFIX + path, body=body, headers=headers)

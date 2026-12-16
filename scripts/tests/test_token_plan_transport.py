@@ -209,6 +209,25 @@ class TransportTest(unittest.TestCase):
                 self.response.read.assert_not_called()
                 self.response.close.assert_called_once()
 
+    def test_generation_status_is_numeric_without_raw_response_and_has_get_timeout(
+        self,
+    ):
+        self.mock_response(b"synthetic detail", status=404)
+        with self.assertRaises(Refused) as caught:
+            self.client.generation(RAW_ID)
+        error = caught.exception
+        self.assertEqual(error.args, ("http_status",))
+        self.assertEqual(vars(error), {"status": 404})
+        self.response.read.assert_not_called()
+        self.conn.request.assert_called_once()
+        self.assertEqual(self.https.call_args.kwargs["timeout"], 5)
+
+    def test_key_lookup_timeout_does_not_retry(self):
+        self.conn.getresponse.side_effect = TimeoutError("synthetic detail")
+        self.assert_refused("transport", self.client.key_info)
+        self.conn.request.assert_called_once()
+        self.assertEqual(self.https.call_args.kwargs["timeout"], 5)
+
     def test_send_failure_and_read_failure_do_not_retry_post(self):
         self.conn.request.side_effect = ssl.SSLCertVerificationError(
             "synthetic transport detail"

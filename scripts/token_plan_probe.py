@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from token_plan_policy import (
+    _CANONICAL,
     _ID,
     _KEY_NAME,
     MODELS,
@@ -22,6 +23,7 @@ from token_plan_policy import (
     audit_reply,
     build_probe_request,
     check_key,
+    output_limit,
 )
 from token_plan_transport import OpenRouter, Refused
 
@@ -42,6 +44,7 @@ PINS = {
 NAMESPACE = "paas-stg-system"
 NAME = _KEY_NAME
 STATE = Path.home() / ".woow-token-plan-staging-1216"
+_GET_BACKOFF = (1, 2, 4)
 
 
 def require(ok, code):
@@ -86,7 +89,10 @@ def endpoint(model, entry):
         and (row.get("max_prompt_tokens") is None or row["max_prompt_tokens"] >= 65528),
         "endpoint_limits",
     )
-    require("max_tokens" in row["supported_parameters"], "endpoint_unsupported")
+    require(
+        {"max_tokens", "reasoning"} <= set(row["supported_parameters"]),
+        "endpoint_unsupported",
+    )
     prices = row["pricing"]
     require(
         set(prices)
@@ -211,8 +217,70 @@ def key_status(client, fresh):
     )
     used = D(str(data["usage"]))
     limit = D(str(data["limit"]))
-    require(limit == D("0.03") and used + remaining == limit, "key_usage_drift")
+    require(limit == D("0.03"), "key_usage_drift")
+    exact = limit - used
+    require(
+        remaining == exact
+        or (
+            abs(remaining - exact) <= D("1e-17")
+            and float(remaining) == 0.03 - float(used)
+        ),
+        "key_usage_drift",
+    )
     return used, remaining
+
+
+def wait_generation(client, raw_id, clock):
+    clock(3)
+    for delay in (*_GET_BACKOFF, None):
+        try:
+            return client.generation(raw_id)
+        except Refused as error:
+            if error.args != ("http_status",) or error.status != 404 or delay is None:
+                raise
+        clock(delay)
+
+
+def wait_charge(client, before, remaining, cost, clock):
+    for delay in (*_GET_BACKOFF, None):
+        after, left = key_status(client, False)
+        if after == before + cost:
+            return after
+        require(
+            (after, left) == (before, remaining) and delay is not None,
+            "unreconciled_cost",
+        )
+        clock(delay)
+
+
+def generation_check(model, receipt, generation):
+    # Retain only predicates. No raw data, provider request IDs or error messages.
+    ref = generation.get("id")
+    name = generation.get("model")
+    return {
+        "id_matches": type(ref) is str
+        and bool(_ID.fullmatch(ref))
+        and hashlib.sha256(ref.encode("ascii")).hexdigest()
+        == receipt["response_id_sha256"],
+        "model_match": "exact"
+        if name == model
+        else ("canonical" if name == _CANONICAL[model] else "other"),
+        "provider_matches": generation.get("provider_name") == PINS[model].provider,
+        "streamed": generation.get("streamed")
+        if type(generation.get("streamed")) is bool
+        else None,
+        "normalized_equals_chat": all(
+            generation.get(f"tokens_{side}") == receipt[f"{side}_tokens"]
+            for side in ("prompt", "completion")
+        ),
+        "native_equals_chat": all(
+            generation.get(f"native_tokens_{side}") == receipt[f"{side}_tokens"]
+            for side in ("prompt", "completion")
+        ),
+        "cache_equals_chat": generation.get("native_tokens_cached")
+        == receipt["cache_read"],
+        "amount_matches": generation.get("total_cost") == D(receipt["cost"]),
+    }
 
 
 def cluster_claim(index, identity):
@@ -334,8 +402,8 @@ def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_cl
     receipt = audit_reply(model, raw)
     validate_text_reply(model, raw, receipt)
     require(
-        receipt["prompt_tokens"] <= 128
-        and receipt["completion_tokens"] <= 8
+        receipt["prompt_tokens"] <= (256 if model == MODELS[2] else 128)
+        and receipt["completion_tokens"] <= output_limit(model)
         and D(0) < D(receipt["cost"]) <= D("0.001"),
         "amount_review",
     )
@@ -347,9 +415,11 @@ def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_cl
     ) / 1_000_000
     require(expected == D(receipt["cost"]), "charge_differs_from_endpoint")
     require(receipt["response_id_sha256"] not in seen, "duplicate_generation")
-    # GETs may lag. The POST above can never be repeated when receipt retrieval fails.
-    clock(3)
-    generation = client.generation(raw["id"])
+    # Retry only a GET that has not yet exposed this generation.
+    generation = wait_generation(client, raw["id"], clock)
+    store_exclusive(
+        folder, f"check-{index}.json", generation_check(model, receipt, generation)
+    )
     require(
         generation.get("provider_name") == PINS[model].provider, "generation_provider"
     )
@@ -359,8 +429,7 @@ def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_cl
         "native_usage_review",
     )
     audit_generation(model, generation, receipt)
-    after, _ = key_status(client, False)
-    require(after - before == D(receipt["cost"]), "unreconciled_cost")
+    after = wait_charge(client, before, remaining, D(receipt["cost"]), clock)
     event = {
         "index": index,
         "utc": now(),
@@ -421,14 +490,22 @@ def binding():
 
 
 def route_digest():
-    return hashlib.sha256(json.dumps(PINS, sort_keys=True).encode()).hexdigest()
+    requests = [
+        build_probe_request(
+            model, pin.slug, {"prompt": pin.prompt, "completion": pin.completion}
+        )
+        for model, pin in PINS.items()
+    ]
+    return hashlib.sha256(
+        json.dumps([PINS, requests], sort_keys=True).encode()
+    ).hexdigest()
 
 
 def main():
     if not sys.argv[1:]:
         print("Preview only. No credentials read. No network calls.")
         for model in MODELS:
-            print(model, PINS[model][0], "max_tokens=8")
+            print(model, PINS[model][0], f"max_tokens={output_limit(model)}")
         return
     (action,) = sys.argv[1:]
     require(action in ["--preflight", "--paid-pair", "--paid-minimax"], "unknown_mode")

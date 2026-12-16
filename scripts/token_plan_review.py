@@ -7,6 +7,7 @@ from pathlib import Path
 
 MAX_BYTES = 65_536
 MAX_QUOTA = 2**63 - 1
+MAX_RELAY_QUOTA = 2**31 - 1
 ENVIRONMENTS = ("staging", "production")
 STATES = ("pending", "unknown", "released", "settled")
 EXPORT_FIELDS = {"environment", "window_digest", "dedicated", "complete", "rows"}
@@ -32,6 +33,7 @@ COST_FIELDS = {
     "cache_rate",
     "basis_verified",
 }
+RELAY_BASIS_FIELDS = {"relay_version", "relay_billing_mode"}
 MILLION = 1_000_000
 
 
@@ -148,7 +150,15 @@ def evidence_by_digest(evidence, plan):
         )
         cost = case["cost"]
         if cost is not None:
-            require(type(cost) is dict and cost.keys() == COST_FIELDS, "invalid_cost")
+            require(
+                type(cost) is dict
+                and COST_FIELDS <= cost.keys() <= COST_FIELDS | RELAY_BASIS_FIELDS
+                and all(
+                    cost.get(field) is None or type(cost[field]) is str
+                    for field in RELAY_BASIS_FIELDS
+                ),
+                "invalid_cost",
+            )
             require(
                 type(cost["basis_verified"]) is bool
                 and integer(cost["prompt"], 1)
@@ -164,7 +174,7 @@ def evidence_by_digest(evidence, plan):
     return result
 
 
-def exact_quota(cost):
+def expected_quotas(cost):
     uncached = cost["prompt"] - cost["cached"]
     weighted = (
         uncached * cost["input_rate"]
@@ -172,7 +182,9 @@ def exact_quota(cost):
         + cost["output"] * cost["output_rate"]
     )
     floor, remainder = divmod(weighted, MILLION)
-    return floor + bool(remainder), floor, remainder
+    # Verified text-ratio evidence has billable tokens and a nonzero ratio.
+    relay_quota = max(1, floor + (remainder >= MILLION // 2))
+    return floor + bool(remainder), relay_quota, remainder
 
 
 def review_row(row, debit, issue, case, incomplete):
@@ -227,22 +239,29 @@ def review_row(row, debit, issue, case, incomplete):
             gaps.append("supplier_relay_conflict")
         if cost is None or not cost["basis_verified"]:
             gaps.append("cost_basis_unverified")
+        elif (
+            cost.get("relay_version") != "v1.0.0-rc.44"
+            or cost.get("relay_billing_mode") != "text_ratio"
+        ):
+            gaps.append("relay_billing_basis_unverified")
         elif row["state"] == "settled" and issue in (None, "amount_mismatch"):
-            plan_quota, relay_floor, remainder = exact_quota(cost)
+            plan_quota, relay_quota, remainder = expected_quotas(cost)
             rounding = {
                 "plan_ceiling_quota": plan_quota,
-                "relay_floor_quota": relay_floor,
+                "relay_expected_quota": relay_quota,
                 "remainder_millionths": remainder,
             }
-            if not (
+            if relay_quota > MAX_RELAY_QUOTA:
+                gaps.append("relay_quota_out_of_range")
+            elif not (
                 plan_quota == row["actual_quota"] <= row["max_quota"]
-                and relay_floor == debit["quota"]
+                and relay_quota == debit["quota"]
             ):
                 gaps.append("cost_not_explained_by_rounding")
             elif not gaps:
                 decision = (
                     "candidate_accept_rounding"
-                    if remainder
+                    if plan_quota != relay_quota
                     else "recorded_settlement_consistent"
                 )
 

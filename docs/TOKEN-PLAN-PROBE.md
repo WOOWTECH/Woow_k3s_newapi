@@ -17,7 +17,15 @@ python3 -B -m unittest discover -s scripts/tests -p 'test_token_plan*.py'
 | 2 | z-ai/glm-5.3-flash | z-ai/fp8 | 0.15／0.50／0.03 |
 | 3 | minimax/minimax-m3 | minimax | 0.30／1.20／0.06 |
 
-價格屬於本次驗收條件。若上游調價、端點或收費項目改變，停止並重新審查。不要沿用這張表當作會員售價。
+價格屬於本次驗收條件。若上游調價、端點或收費項目改變，停止並重新審查。不要沿用這張表當作會員售價。預檢摘要同時綁定價目、路由和完整請求參數，舊版預檢不可沿用。
+
+| 模型 | 推理設定 | 最多輸出 tokens | 回覆後的輸入覆核線 |
+|---|---|---:|---:|
+| DeepSeek | 關閉 | 8 | 128 |
+| GLM | 低，不回傳推理內容 | 256 | 128 |
+| MiniMax | 低，不回傳推理內容 | 256 | 256 |
+
+GLM 的舊設定曾收到 HTTP 400，未取得原因。低推理設定仍待實測。MiniMax 即使是固定短句也可能回報超過 128 個輸入 tokens，含快取。這些界線只影響驗收工具。低推理與隱藏推理內容仍可能產生計費 tokens。[OpenRouter 推理設定](https://openrouter.ai/blog/tutorials/reduce-token-usage-ai-agents/)
 
 ## 準備一次性金鑰
 
@@ -42,7 +50,8 @@ python3 -B scripts/token_plan_probe.py --paid-pair
 python3 -B scripts/token_plan_probe.py --paid-minimax
 ```
 
-- 固定短文字及最多 8 個輸出 token，單一 [供應商路由](https://openrouter.ai/docs/guides/routing/provider-selection)，關閉 fallback。要求端點另可承載預計會員規格的 65,536 上下文及 4,096 輸出。依[公開 API 定義](https://openrouter.ai/openapi.json)，送出時限制輸入、輸出及單次附加費。快取讀取未提供獨立上限，僅能在送出前查價並於事後重算。客戶端不重新導向、不重送。若有嘗試明細，核對單筆成功、供應商、正式模型代號及 BYOK。未回報明細時，內部重試次數及內部端點 ID 仍待獨立佐證。專用金鑰限額是上游控制，無法保證排除在途請求或延遲入帳。
+- 固定短文字及上表輸出上限，單一 [供應商路由](https://openrouter.ai/docs/guides/routing/provider-selection)，關閉 fallback。要求端點支援推理設定、65,536 上下文及 4,096 輸出。依[公開 API 定義](https://openrouter.ai/openapi.json)，以十進位字串限制輸入、輸出及單次附加費。快取讀取未提供獨立上限，僅能在送出前查價並於事後重算。客戶端不重新導向、不重送推論。若有嘗試明細，核對單筆成功、供應商、正式模型代號及 BYOK。未回報明細時，內部重試次數及內部端點 ID 仍待獨立佐證。專用金鑰限額是上游控制，無法保證排除在途請求或延遲入帳。
 - 每次送出前，先在私有目錄 `~/.woow-token-plan-staging-1216` 獨占建立紀錄，再以 create 在 staging 建立同名加 `-attempt-0`、`-attempt-1` 或 `-attempt-2` 的不可變 ConfigMap。這些標記只含用途及身分摘要。若任一步失敗或結果不確定，停止。不可刪除標記來重跑。
-- 回覆須與指定模型、供應商、文字格式、token、快取、[generation](https://openrouter.ai/docs/api/api-reference/generations/get-generation) 與餘額差一致。每筆 US$0.001、輸入 128 tokens 是回覆後的異常判定線，超過即中止。別名、遺漏快取欄位、隱藏推理用盡輸出、延遲或費用不符都可能已產生供應商費用。請保留紀錄，依時段和請求識別碼摘要人工核對，勿重送。
+- 回覆須符合指定模型、供應商、文字格式、原生 token、快取、[generation](https://openrouter.ai/docs/api/api-reference/generations/get-generation) 與餘額差。每筆 US$0.001 和上表輸入量是事後異常判定線。聊天回覆只接受原模型名。明細若使用已釘選的日期版代號，必須另有單一供應商成功紀錄及相同版本。明細若標為串流，維持待查。取得明細後，`check-序號.json` 僅存比對結果，不能取代通過收據。
+- 首次查明細前等 3 秒。只有 HTTP 404 或用量和餘額均停在原值，才分別以 1、2、4 秒間隔補查同一個 GET。限額和支出按十進位精確核對。餘額若有浮點尾差，須同時符合實際浮點相減結果與絕對誤差界線。模型、快取、完結狀態、延遲或費用不符都可能已產生供應商費用。請保留紀錄，依時段和請求識別碼摘要人工核對，勿重送。
 - 核對結束後先撤銷專用金鑰，依核准的保存與清理程序處理測試物件。會員端另依[逐筆對帳說明](TOKEN-PLAN-REVIEW.md)覆核。未確認費用不可自動補扣或解凍。正式放行仍需獨立的會員端到端測試、價格覆核和部署驗收。
