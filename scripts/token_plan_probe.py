@@ -45,6 +45,7 @@ NAMESPACE = "paas-stg-system"
 NAME = _KEY_NAME
 STATE = Path.home() / ".woow-token-plan-staging-1216"
 _GET_BACKOFF = (1, 2, 4)
+POLICY_VERSION = "strict-chat-v2"
 
 
 def require(ok, code):
@@ -241,9 +242,14 @@ def wait_generation(client, raw_id, clock):
         clock(delay)
 
 
-def wait_charge(client, before, remaining, cost, clock):
+def wait_charge(client, before, remaining, cost, clock, *, evidence=None):
     for delay in (*_GET_BACKOFF, None):
         after, left = key_status(client, False)
+        if evidence is not None:
+            evidence.update(
+                delta_usd=format(after - before, "f"),
+                balance_matches=after == before + cost,
+            )
         if after == before + cost:
             return after
         require(
@@ -253,11 +259,29 @@ def wait_charge(client, before, remaining, cost, clock):
         clock(delay)
 
 
+def answer_class(text):
+    """Only the exact fixed response can pass. Never persist the actual text."""
+    if text == "OK":
+        return "exact"
+    if text.strip() == "OK":
+        return "whitespace"
+    if text.strip().upper() == "OK":
+        return "case"
+    if re.fullmatch(r"(?i)ok[.。!！]", text.strip()):
+        return "punctuation"
+    return "other"
+
+
 def generation_check(model, receipt, generation):
     # Retain only predicates. No raw data, provider request IDs or error messages.
     ref = generation.get("id")
     name = generation.get("model")
+    attempts = generation.get("provider_responses")
     return {
+        "attempt_count": len(attempts) if type(attempts) is list else None,
+        "stopped": generation.get("finish_reason") == "stop",
+        "not_cancelled": generation.get("cancelled") is False,
+        "no_byok": generation.get("is_byok") is False,
         "id_matches": type(ref) is str
         and bool(_ID.fullmatch(ref))
         and hashlib.sha256(ref.encode("ascii")).hexdigest()
@@ -317,12 +341,48 @@ def cluster_claim(index, identity):
     require(result.returncode == 0, "cluster_attempt_not_acquired")
 
 
+def evidence_hash(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+
+
+def failure_code(error):
+    # An exception message can contain private response data. Only keep known codes.
+    codes = {
+        "generation_shape",
+        "generation_model",
+        "generation_id",
+        "generation_finish",
+        "generation_byok",
+        "generation_attempts",
+        "generation_usage",
+        "generation_cache",
+        "generation_cost",
+        "generation_provider",
+        "native_usage_review",
+        "unexpected_answer",
+        "unreconciled_cost",
+        "key_usage_drift",
+        "http_status",
+        "transport",
+        "response_json",
+        "response_shape",
+        "response_size",
+        "response_media",
+    }
+    if isinstance(error, (PolicyError, Refused)) and str(error) in codes:
+        return str(error)
+    return "unconfirmed"
+
+
 def previous_chain(folder, index, identity):
     expected = D(0)
     seen = set()
     for n in range(index):
         reserve = json.loads((folder / f"attempt-{n}.json").read_text())
         event = json.loads((folder / f"receipt-{n}.json").read_text())
+        require(event.get("policy_version") == POLICY_VERSION, "previous_receipt")
+        check = json.loads((folder / f"check-{n}.json").read_text())
+        balance = json.loads((folder / f"balance-{n}.json").read_text())
         reference = json.loads((folder / f"response-{n}.json").read_text())
         receipt = event["receipt"]
         cost = D(receipt["cost"])
@@ -333,6 +393,17 @@ def previous_chain(folder, index, identity):
                 for r in (reserve, event, reference)
             )
             and event["ok"] is True
+            and event.get("check_sha256") == evidence_hash(check)
+            and event.get("balance_sha256") == evidence_hash(balance)
+            and check.get("streamed") is False
+            and check.get("answer") == "exact"
+            and check.get("audit_failure") is None
+            and balance.get("balance_matches") is True
+            and balance.get("balance_failure") is None
+            and D(balance["delta_usd"]) == cost
+            and check.get("response_id_sha256")
+            == balance.get("response_id_sha256")
+            == digest
             and reserve["status"] == "reserved_no_retry"
             and event["model"] == reserve["model"] == MODELS[n]
             and D(reserve["before_usd"]) == expected
@@ -415,22 +486,48 @@ def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_cl
     ) / 1_000_000
     require(expected == D(receipt["cost"]), "charge_differs_from_endpoint")
     require(receipt["response_id_sha256"] not in seen, "duplicate_generation")
-    # Retry only a GET that has not yet exposed this generation.
-    generation = wait_generation(client, raw["id"], clock)
-    store_exclusive(
-        folder, f"check-{index}.json", generation_check(model, receipt, generation)
-    )
-    require(
-        generation.get("provider_name") == PINS[model].provider, "generation_provider"
-    )
-    require(
-        generation.get("native_tokens_prompt") == receipt["prompt_tokens"]
-        and generation.get("native_tokens_completion") == receipt["completion_tokens"],
-        "native_usage_review",
-    )
-    audit_generation(model, generation, receipt)
-    after = wait_charge(client, before, remaining, D(receipt["cost"]), clock)
+    # A valid, priced chat may be billed even when delivery cannot be certified.
+    # A balance match alone must never create a receipt or unlock a later model.
+    check = {
+        "stream_requested": admitted["stream"],
+        "complete_chat": True,
+        "answer": answer_class(raw["choices"][0]["message"]["content"]),
+        "response_id_sha256": receipt["response_id_sha256"],
+        "audit_failure": None,
+    }
+    failure = None
+    try:
+        generation = wait_generation(client, raw["id"], clock)
+        check.update(generation_check(model, receipt, generation))
+        require(check["provider_matches"], "generation_provider")
+        require(check["native_equals_chat"], "native_usage_review")
+        audit_generation(model, generation, receipt)
+        require(check["answer"] == "exact", "unexpected_answer")
+    except (PolicyError, Refused, OSError) as error:
+        failure = error
+        check["audit_failure"] = failure_code(error)
+    store_exclusive(folder, f"check-{index}.json", check)
+    balance = {
+        "response_id_sha256": receipt["response_id_sha256"],
+        "balance_matches": None,
+        "balance_failure": None,
+    }
+    try:
+        after = wait_charge(
+            client, before, remaining, D(receipt["cost"]), clock, evidence=balance
+        )
+    except (PolicyError, Refused, OSError) as error:
+        balance["balance_failure"] = failure_code(error)
+        if failure is None:
+            raise
+    finally:
+        store_exclusive(folder, f"balance-{index}.json", balance)
+    if failure is not None:
+        raise failure
     event = {
+        "policy_version": POLICY_VERSION,
+        "check_sha256": evidence_hash(check),
+        "balance_sha256": evidence_hash(balance),
         "index": index,
         "utc": now(),
         "binding": identity,

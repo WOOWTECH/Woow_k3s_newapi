@@ -244,6 +244,170 @@ class Sequence(unittest.TestCase):
         self.assertNotIn("gen-demo-", text)
         self.assertEqual(len(self.client.calls), 1)
 
+    def test_completed_json_and_streamed_generation_are_separate(self):
+        gen, read = self.client.generation, self.client.key_info
+        first = read()
+
+        def delayed():
+            return first if balance.call_count <= 2 else read()
+
+        with (
+            patch.object(self.client, "key_info", side_effect=delayed) as balance,
+            patch.object(
+                self.client, "generation", lambda ref: dict(gen(ref), streamed=True)
+            ),
+            self.assertRaisesRegex(p.PolicyError, "^generation_finish$"),
+        ):
+            self.go()
+        data = json.loads((self.path / "check-0.json").read_text())
+        self.assertTrue(data["streamed"])
+        self.assertTrue(data["stopped"])
+        self.assertTrue(data["not_cancelled"])
+        self.assertFalse(data["stream_requested"])
+        self.assertTrue(data["complete_chat"])
+        self.assertEqual(data["answer"], "exact")
+        self.assertEqual(data["audit_failure"], "generation_finish")
+        spent = json.loads((self.path / "balance-0.json").read_text())
+        self.assertTrue(spent["balance_matches"])
+        self.assertEqual(D(spent["delta_usd"]), self.client.cost)
+        self.assertEqual(balance.call_count, 3)
+        self.assertFalse((self.path / "receipt-0.json").exists())
+        with self.assertRaises(p.PolicyError):
+            self.go()
+        with self.assertRaises(FileNotFoundError):
+            self.go(1)
+        self.assertEqual(self.client.calls, [p.MODELS[0]])
+
+    def test_missing_stream_field_or_cancelled_keeps_review_even_with_spend(self):
+        for mode in ("missing", "string", "cancelled", "length"):
+            with self.subTest(mode=mode):
+                self.client = Fake()
+                self.path = Path(self.tmp.name) / mode
+                self.path.mkdir()
+                gen = self.client.generation
+
+                def inconsistent(ref, gen=gen, mode=mode):
+                    data = gen(ref)
+                    if mode == "missing":
+                        del data["streamed"]
+                    elif mode == "string":
+                        data["streamed"] = "false"
+                    elif mode == "length":
+                        data["finish_reason"] = "length"
+                    else:
+                        data["cancelled"] = True
+                    return data
+
+                with (
+                    patch.object(self.client, "generation", inconsistent),
+                    self.assertRaisesRegex(p.PolicyError, "^generation_finish$"),
+                ):
+                    self.go()
+                data = json.loads((self.path / "check-0.json").read_text())
+                self.assertEqual(data["not_cancelled"], mode != "cancelled")
+                self.assertEqual(data["stopped"], mode != "length")
+                spent = json.loads((self.path / "balance-0.json").read_text())
+                self.assertTrue(spent["balance_matches"])
+                self.assertFalse((self.path / "receipt-0.json").exists())
+
+    def test_review_preserves_primary_error_and_sanitizes_untrusted_text(self):
+        gen, chat, read = self.client.generation, self.client.chat, self.client.key_info
+
+        def wrong(request):
+            data = chat(request)
+            data["choices"][0]["message"]["content"] = "never persist this"
+            return data
+
+        def broken():
+            if self.client.calls:
+                raise p.Refused("transport")
+            return read()
+
+        with (
+            patch.object(
+                self.client, "generation", lambda ref: dict(gen(ref), cancelled=True)
+            ),
+            patch.object(self.client, "chat", wrong),
+            patch.object(self.client, "key_info", broken),
+            self.assertRaisesRegex(p.PolicyError, "^generation_finish$"),
+        ):
+            self.go()
+        data = json.loads((self.path / "check-0.json").read_text())
+        spent = json.loads((self.path / "balance-0.json").read_text())
+        self.assertIsNone(spent["balance_matches"])
+        self.assertNotIn("delta_usd", spent)
+        self.assertEqual(spent["balance_failure"], "transport")
+        self.assertEqual(data["answer"], "other")
+        for path in self.path.iterdir():
+            self.assertNotRegex(path.read_text(), "never persist|gen-demo-|Reply OK")
+        self.assertEqual(len(self.client.calls), 1)
+
+    def test_format_hints_never_approve_a_different_answer(self):
+        for answer, category in (
+            ("OK\n", "whitespace"),
+            ("OK.", "punctuation"),
+            ("ok", "case"),
+            ("OK. details", "other"),
+            ("ＯＫ", "other"),
+        ):
+            self.assertEqual(p.answer_class(answer), category)
+        chat = self.client.chat
+
+        def punctuated(request):
+            data = chat(request)
+            data["choices"][0]["message"]["content"] = "OK."
+            return data
+
+        with (
+            patch.object(self.client, "chat", punctuated),
+            self.assertRaisesRegex(p.PolicyError, "^unexpected_answer$"),
+        ):
+            self.go()
+        data = json.loads((self.path / "check-0.json").read_text())
+        self.assertEqual(data["answer"], "punctuation")
+        self.assertTrue(
+            json.loads((self.path / "balance-0.json").read_text())["balance_matches"]
+        )
+        self.assertFalse((self.path / "receipt-0.json").exists())
+
+    def test_old_receipt_policy_or_missing_checks_do_not_authorize_spend(self):
+        self.go()
+        receipt = self.path / "receipt-0.json"
+        old = json.loads(receipt.read_text())
+        original = receipt.read_text()
+        old.pop("policy_version", None)
+        receipt.write_text(json.dumps(old))
+        with self.assertRaises(p.PolicyError):
+            self.go(1)
+        receipt.write_text(original)
+        for name in ("check-0.json", "balance-0.json"):
+            path = self.path / name
+            saved = path.read_text()
+            path.write_text("{}")
+            with self.assertRaises(p.PolicyError):
+                self.go(1)
+            path.write_text(saved)
+        self.assertEqual(self.client.calls, [p.MODELS[0]])
+
+    def test_two_attempts_are_durable_before_balance_query(self):
+        self.client.mode = "twice"
+        read = self.client.key_info
+
+        def inspect():
+            if self.client.calls:
+                data = json.loads((self.path / "check-0.json").read_text())
+                self.assertEqual(data["attempt_count"], 2)
+                self.assertEqual(data["audit_failure"], "generation_attempts")
+                self.assertFalse((self.path / "balance-0.json").exists())
+            return read()
+
+        with (
+            patch.object(self.client, "key_info", inspect),
+            self.assertRaisesRegex(p.PolicyError, "^generation_attempts$"),
+        ):
+            self.go()
+        self.assertFalse((self.path / "receipt-0.json").exists())
+
     def test_two_runners_cannot_both_dispatch_the_same_probe(self):
         from types import SimpleNamespace
 

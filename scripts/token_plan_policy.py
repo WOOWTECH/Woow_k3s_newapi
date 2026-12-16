@@ -304,7 +304,7 @@ def audit_generation(model, raw_generation_data, receipt) -> bool:
     _require(
         data.get("finish_reason") == "stop"
         and data.get("cancelled") is False
-        and data.get("streamed", False) is False,
+        and data.get("streamed") is False,
         "generation_finish",
     )
     _require(data.get("is_byok") is False, "generation_byok")
