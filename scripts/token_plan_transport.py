@@ -133,6 +133,14 @@ class OpenRouter:
             raise Refused("key")
         self._key = key
 
+    def matches_key_label(self, label) -> bool:
+        if not isinstance(label, str) or label.count("...") != 1:
+            return False
+        start, end = label.split("...")
+        return bool(
+            start and end and self._key.startswith(start) and self._key.endswith(end)
+        )
+
     def key_info(self) -> dict:
         return self._data("/key")
 

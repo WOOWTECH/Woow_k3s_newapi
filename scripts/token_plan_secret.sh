@@ -14,6 +14,8 @@ existing="$(kubectl --context "$context" -n "$namespace" get secret "$name" --ig
 [[ -z "$existing" ]] || { echo '已有同名 Secret，停止以避免覆寫。' >&2; exit 2; }
 trap 'unset tp_key' EXIT
 echo '請確認已建立全新 woow-token-plan-stg-1216，限額 US$0.03、不重設、不使用 BYOK。'
+IFS= read -r -p '確認控制台名稱、額度與 BYOK 已停用後，輸入上述專用名稱以確認 ' confirmed
+[[ "$confirmed" == "$name" ]] || { echo '未建立，尚未確認金鑰用途。' >&2; exit 2; }
 IFS= read -s -r -p '在此貼上專用測試金鑰（不回顯） ' tp_key
 echo
 [[ "$tp_key" =~ ^sk-or-v1-[A-Za-z0-9_-]{40,160}$ ]] || { echo '未建立，格式不符。' >&2; exit 2; }
@@ -21,7 +23,7 @@ printf %s "$tp_key" | python3 -I -B -c '
 import sys,json,base64
 print(json.dumps(dict(apiVersion="v1",kind="Secret",immutable=True,type="Opaque",
     metadata=dict(namespace="paas-stg-system",name="woow-token-plan-stg-1216",labels={"woowtech.io/purpose":"token-plan-stg"}),
-    data={"api-key":base64.b64encode(sys.stdin.buffer.read()).decode("ascii")})))
+    data={"operator-confirmed":base64.b64encode(b"fresh-capped-no-byok-v1").decode("ascii"),"api-key":base64.b64encode(sys.stdin.buffer.read()).decode("ascii")})))
 ' | kubectl --context "$context" -n "$namespace" create -f - -o name 2>/dev/null || {
     echo '無法建立，請檢查 context 與建立權限。' >&2
     exit 1

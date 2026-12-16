@@ -104,7 +104,27 @@ class TestTokenPlanReview(unittest.TestCase):
         self.assertIn("request_digest_missing", report["rows"][0]["gaps"])
         self.assertEqual(report["unpaired_relay_rows"], [4])
         self.assertEqual(report["rows"][1]["decision"], "manual_review")
-        self.assertIn("unpaired_relay_rows", report["rows"][1]["gaps"])
+        self.assertIn("incomplete_ledger_window", report["rows"][1]["gaps"])
+
+    def test_incomplete_window_blocks_all_recommendations(self):
+        alias, decline, success = self.evidence["cases"][:3]
+        alias.update(
+            consent="verified", delivery="not_delivered", supplier="debit_verified"
+        )
+        decline.update(
+            consent="verified",
+            delivery="not_delivered",
+            supplier="no_execution_no_charge",
+        )
+        success.update(
+            consent="verified", delivery="delivered", supplier="debit_verified"
+        )
+        self.relay["rows"].append(
+            dict(self.relay["rows"][0], provider_request_digest="e" * 64)
+        )
+        code, report, _ = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertTrue(all(r["decision"] == "manual_review" for r in report["rows"]))
 
     def test_duplicate_receipt_either_side_blocks(self):
         for export in (self.plan, self.relay):
@@ -160,6 +180,12 @@ class TestTokenPlanReview(unittest.TestCase):
         )
         alias["supplier"] = "debit_verified"
         decline["supplier"] = "no_execution_no_charge"
+        alias["consent"] = decline["consent"] = "unknown"
+        _, report, _ = self.run_cli()
+        self.assertEqual(
+            [row["decision"] for row in report["rows"][:2]], ["manual_review"] * 2
+        )
+        alias["consent"] = decline["consent"] = "verified"
         _, report, _ = self.run_cli()
         self.assertEqual(
             [row["decision"] for row in report["rows"][:2]],

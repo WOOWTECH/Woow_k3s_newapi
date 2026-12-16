@@ -11,17 +11,33 @@ from decimal import Decimal
 from hashlib import sha256
 from math import isfinite, nextafter
 
-__all__ = ["PolicyError", "audit_generation", "audit_reply", "body", "check_key"]
+__all__ = [
+    "PolicyError",
+    "audit_generation",
+    "audit_reply",
+    "build_probe_request",
+    "check_key",
+]
 
 _KEY_NAME = "woow-token-plan-stg-1216"
 _LIMIT = Decimal("0.03")
 _MAX_OUTPUT = 8
-_MODELS = frozenset(
-    {
-        "deepseek/deepseek-v4.1-flash",
-        "z-ai/glm-5.3-flash",
-        "minimax/minimax-m3",
-    }
+MODELS = (
+    "deepseek/deepseek-v4.1-flash",
+    "z-ai/glm-5.3-flash",
+    "minimax/minimax-m3",
+)
+_MODELS = frozenset(MODELS)
+_CANONICAL = dict(
+    zip(
+        MODELS,
+        (
+            "deepseek/deepseek-v4.1-flash-20260910",
+            "z-ai/glm-5.3-flash-20260826",
+            "minimax/minimax-m3-20260531",
+        ),
+        strict=True,
+    )
 )
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*(?:/[a-z0-9]+(?:-[a-z0-9]+)*){0,3}")
 _MASKED_KEY = re.compile(r"sk-or-v1-[A-Za-z0-9]{3}\.\.\.[A-Za-z0-9]{3,4}")
@@ -147,7 +163,7 @@ def _wire_price(value):
     return number
 
 
-def body(model, slug, ceiling) -> dict:
+def build_probe_request(model, slug, ceiling) -> dict:
     """Build one nonstreaming request with USD-per-million token ceilings."""
     _model(model)
     _require(
@@ -167,7 +183,9 @@ def body(model, slug, ceiling) -> dict:
             "allow_fallbacks": False,
             "require_parameters": True,
             "max_price": {
-                field: _wire_price(ceiling[field]) for field in ("prompt", "completion")
+                "request": 0,
+                "prompt": _wire_price(ceiling["prompt"]),
+                "completion": _wire_price(ceiling["completion"]),
             },
         },
     }
@@ -271,7 +289,20 @@ def audit_generation(model, raw_generation_data, receipt) -> bool:
     _require(data.get("is_byok") is False, "generation_byok")
     attempts = data.get("provider_responses")
     if attempts is not None:
-        _require(type(attempts) is list and len(attempts) <= 1, "generation_attempts")
+        _require(type(attempts) is list and len(attempts) == 1, "generation_attempts")
+        attempt = _object(attempts[0], "generation_attempts")
+        _require(
+            type(attempt.get("status")) is int
+            and attempt["status"] == 200
+            and attempt.get("is_byok") is False
+            and isinstance(attempt.get("endpoint_id"), str)
+            and bool(attempt["endpoint_id"])
+            and attempt.get("routed_service_tier") in (None, "default")
+            and attempt.get("model_permaslug") == _CANONICAL[model]
+            and attempt.get("provider_name") == data.get("provider_name")
+            and not attempt.get("error"),
+            "generation_attempts",
+        )
 
     prompt = _count(data.get("tokens_prompt"), "generation_usage", minimum=1)
     completion = _count(

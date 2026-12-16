@@ -175,7 +175,7 @@ def exact_quota(cost):
     return floor + bool(remainder), floor, remainder
 
 
-def review_row(row, debit, issue, case, orphaned):
+def review_row(row, debit, issue, case, incomplete):
     gaps = []
     event = case.get("event", "unknown")
     delivery = case.get("delivery", "unknown")
@@ -216,8 +216,6 @@ def review_row(row, debit, issue, case, orphaned):
             or supplier == "debit_verified"
         ):
             gaps.append("decline_evidence_conflict")
-        elif orphaned:
-            gaps.append("unpaired_relay_rows")
         elif delivery == "not_delivered" and supplier == "no_execution_no_charge":
             decision = "candidate_release_without_charge"
     elif event == "success":
@@ -248,8 +246,10 @@ def review_row(row, debit, issue, case, orphaned):
                     else "recorded_settlement_consistent"
                 )
 
+    if incomplete:
+        gaps.append("incomplete_ledger_window")
     return {
-        "decision": decision,
+        "decision": "manual_review" if gaps else decision,
         "event": event,
         "gaps": gaps,
         "rounding": rounding,
@@ -295,12 +295,22 @@ def review(plan, relay, evidence=None):
         if row["provider_request_digest"] not in keys
     ]
 
+    incomplete = bool(orphans) or any(
+        ledger_issue(r, debits.get(r["provider_request_digest"]))
+        in (
+            "missing_digest",
+            "model_mismatch",
+            "settled_without_debit",
+            "released_with_debit",
+        )
+        for r in plan["rows"]
+    )
     rows = []
     for number, row in enumerate(plan["rows"], 1):
         key = row["provider_request_digest"]
         debit = debits.get(key)
         decision = review_row(
-            row, debit, ledger_issue(row, debit), cases.get(key, {}), bool(orphans)
+            row, debit, ledger_issue(row, debit), cases.get(key, {}), incomplete
         )
         rows.append(dict(decision, row=number))
 

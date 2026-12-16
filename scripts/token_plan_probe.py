@@ -11,24 +11,36 @@ import sys
 import time
 from decimal import Decimal as D
 from pathlib import Path
+from typing import NamedTuple
 
 from token_plan_policy import (
+    _ID,
+    _KEY_NAME,
+    MODELS,
     PolicyError,
     audit_generation,
     audit_reply,
-    body,
+    build_probe_request,
     check_key,
 )
 from token_plan_transport import OpenRouter, Refused
 
-MODELS = ("deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "minimax/minimax-m3")
+
+class EndpointPin(NamedTuple):
+    slug: str
+    provider: str
+    prompt: str
+    completion: str
+    cache: str
+
+
 PINS = {
-    MODELS[0]: ("wafer/us", "Wafer", "0.05", "0.48", "0.018"),
-    MODELS[1]: ("z-ai/fp8", "Z.AI", "0.15", "0.50", "0.03"),
-    MODELS[2]: ("minimax", "Minimax", "0.30", "1.20", "0.06"),
+    MODELS[0]: EndpointPin("wafer/us", "Wafer", "0.05", "0.48", "0.018"),
+    MODELS[1]: EndpointPin("z-ai/fp8", "Z.AI", "0.15", "0.50", "0.03"),
+    MODELS[2]: EndpointPin("minimax", "Minimax", "0.30", "1.20", "0.06"),
 }
 NAMESPACE = "paas-stg-system"
-NAME = "woow-token-plan-stg-1216"
+NAME = _KEY_NAME
 STATE = Path.home() / ".woow-token-plan-staging-1216"
 
 
@@ -104,7 +116,7 @@ def endpoint(model, entry):
         == tuple(map(D, (inp, out, cache))),
         "price_changed",
     )
-    admitted = body(model, slug, {"prompt": inp, "completion": out})
+    admitted = build_probe_request(model, slug, {"prompt": inp, "completion": out})
     return admitted
 
 
@@ -128,7 +140,7 @@ def store_exclusive(folder, name, record):
 def validate_text_reply(model, raw, receipt):
     # Only nonbillable provider metadata may be omitted from the gateway's public representation.
     require(
-        raw.get("provider") == PINS[model][1]
+        raw.get("provider") == PINS[model].provider
         and raw.get("object") == "chat.completion",
         "provider_mismatch",
     )
@@ -194,7 +206,9 @@ def validate_text_reply(model, raw, receipt):
 
 def key_status(client, fresh):
     data = client.key_info()
-    remaining = check_key(data, fresh=fresh, trusted_binding=True)
+    remaining = check_key(
+        data, fresh=fresh, trusted_binding=client.matches_key_label(data.get("label"))
+    )
     used = D(str(data["usage"]))
     limit = D(str(data["limit"]))
     require(limit == D("0.03") and used + remaining == limit, "key_usage_drift")
@@ -254,7 +268,7 @@ def previous_chain(folder, index, identity):
             and reserve["status"] == "reserved_no_retry"
             and event["model"] == reserve["model"] == MODELS[n]
             and D(reserve["before_usd"]) == expected
-            and event["provider"] == PINS[MODELS[n]][1]
+            and event["provider"] == PINS[MODELS[n]].provider
             and event["client_posts"] == 1
             and event["customer_charge"] is False
             and reference["response_id_sha256"] == digest
@@ -304,11 +318,7 @@ def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_cl
     claim(index, identity)
     raw = client.chat(admitted)
     # Persist a compact diagnostic reference even when the provider returned a wrong model.
-    if (
-        type(raw) is dict
-        and type(raw.get("id")) is str
-        and re.fullmatch("gen-[A-Za-z0-9-]{1,124}", raw["id"])
-    ):
+    if type(raw) is dict and type(raw.get("id")) is str and _ID.fullmatch(raw["id"]):
         store_exclusive(
             folder,
             f"response-{index}.json",
@@ -340,18 +350,15 @@ def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_cl
     # GETs may lag. The POST above can never be repeated when receipt retrieval fails.
     clock(3)
     generation = client.generation(raw["id"])
-    require(generation.get("provider_name") == PINS[model][1], "generation_provider")
-    attempts = generation.get("provider_responses")
     require(
-        attempts is None or (type(attempts) is list and len(attempts) <= 1),
-        "multiple_provider_attempts",
+        generation.get("provider_name") == PINS[model].provider, "generation_provider"
     )
     require(
         generation.get("native_tokens_prompt") == receipt["prompt_tokens"]
         and generation.get("native_tokens_completion") == receipt["completion_tokens"],
         "native_usage_review",
     )
-    require(audit_generation(model, generation, receipt), "generation_mismatch")
+    audit_generation(model, generation, receipt)
     after, _ = key_status(client, False)
     require(after - before == D(receipt["cost"]), "unreconciled_cost")
     event = {
@@ -361,10 +368,10 @@ def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_cl
         "model": model,
         "ok": True,
         "receipt": receipt,
-        "vendor_attempt_detail": bool(attempts),
+        "vendor_attempt_detail": bool(generation.get("provider_responses")),
         "client_posts": 1,
         "vendor_retry_independently_verified": False,
-        "provider": PINS[model][1],
+        "provider": PINS[model].provider,
         "cumulative_usd": str(after),
         "customer_charge": False,
     }
@@ -374,7 +381,7 @@ def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_cl
 
 def binding():
     # Only this purpose-created immutable Secret. Values stay in the process and TLS transport.
-    fmt = '{.metadata.uid}{"\\n"}{.metadata.labels.woowtech\\.io/purpose}{"\\n"}{.immutable}{"\\n"}{.data.api-key}'
+    fmt = '{.metadata.uid}{"\\n"}{.metadata.labels.woowtech\\.io/purpose}{"\\n"}{.immutable}{"\\n"}{.data.operator-confirmed}{"\\n"}{.data.api-key}'
     proc = subprocess.run(
         [
             "kubectl",
@@ -393,11 +400,17 @@ def binding():
         check=False,
     )
     require(proc.returncode == 0, "dedicated_secret_unavailable")
-    uid, purpose, immutable, encoded = proc.stdout.decode("ascii").splitlines()
+    fields = proc.stdout.decode("ascii").splitlines()
+    require(len(fields) == 5, "incomplete_binding")
+    uid, purpose, immutable, confirmation, encoded = fields
+    require(
+        base64.b64decode(confirmation, validate=True) == b"fresh-capped-no-byok-v1",
+        "operator_confirmation",
+    )
     require(
         purpose == "token-plan-stg"
         and immutable == "true"
-        and re.fullmatch("[a-f0-9-]{36}", uid),
+        and re.fullmatch("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", uid),
         "wrong_secret",
     )
     token = base64.b64decode(encoded, validate=True).decode("ascii")
@@ -405,6 +418,10 @@ def binding():
     return token, hashlib.sha256(
         (NAMESPACE + "/" + NAME + "/" + uid).encode()
     ).hexdigest()
+
+
+def route_digest():
+    return hashlib.sha256(json.dumps(PINS, sort_keys=True).encode()).hexdigest()
 
 
 def main():
@@ -417,12 +434,6 @@ def main():
     require(action in ["--preflight", "--paid-pair", "--paid-minimax"], "unknown_mode")
     key, identity = binding()
     client = OpenRouter(key)
-    if action == "--preflight":
-        for m in MODELS:
-            endpoint(m, client.endpoint_data(m))
-        key_status(client, True)
-        print("Dedicated key and routes verified, inference requests 0")
-        return
     STATE.mkdir(mode=0o700, exist_ok=True)
     require(
         not STATE.is_symlink()
@@ -430,6 +441,27 @@ def main():
         and not STATE.stat().st_mode & 0o077,
         "private_directory",
     )
+    if action == "--preflight":
+        for m in MODELS:
+            endpoint(m, client.endpoint_data(m))
+        key_status(client, True)
+        if not (STATE / "preflight.json").exists():
+            store_exclusive(
+                STATE,
+                "preflight.json",
+                {"binding": identity, "utc": now(), "routes": route_digest()},
+            )
+    proof = json.loads((STATE / "preflight.json").read_text())
+    require(
+        proof["binding"] == identity
+        and proof.get("routes") == route_digest()
+        and datetime.datetime.fromisoformat(proof["utc"])
+        <= datetime.datetime.now(datetime.timezone.utc),
+        "preflight_mismatch",
+    )
+    if action == "--preflight":
+        print("Dedicated key and routes verified, inference requests 0")
+        return
     for i in [0, 1] if action == "--paid-pair" else [2]:
         result = stage(client, i, STATE, identity)
         print(

@@ -11,7 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from unittest.mock import Mock, patch
 
 import token_plan_transport as transport
-from token_plan_policy import audit_generation, audit_reply, body, check_key
+from token_plan_policy import (
+    audit_generation,
+    audit_reply,
+    build_probe_request,
+    check_key,
+)
 from token_plan_transport import OpenRouter, Refused
 
 MODEL = "deepseek/deepseek-v4.1-flash"
@@ -146,7 +151,7 @@ class TransportTest(unittest.TestCase):
         self.conn.getresponse.side_effect = responses
         balance = check_key(self.client.key_info(), trusted_binding=True)
         self.assertEqual(balance, Decimal("0.03"))
-        request = body(
+        request = build_probe_request(
             MODEL, "fixture-provider", {"prompt": "0.12", "completion": "0.40"}
         )
         chat = self.client.chat(request)

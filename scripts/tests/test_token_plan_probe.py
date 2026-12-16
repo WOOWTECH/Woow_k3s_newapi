@@ -46,6 +46,9 @@ class Fake:
         self.calls = []
         self.used = D(0)
 
+    def matches_key_label(self, label):
+        return self.mode != "not_bound"
+
     def key_info(self):
         data = fixtures()["key"]["data"]
         data.update(usage=self.used, limit_remaining=D(".03") - self.used)
@@ -117,6 +120,23 @@ class Fake:
             item["total_cost"] *= 2
         if self.mode == "provider":
             item["provider_name"] = "Other"
+        if self.mode.startswith("attempt_"):
+            proof = {
+                "status": 200,
+                "provider_name": item["provider_name"],
+                "is_byok": False,
+                "model_permaslug": model,
+                "endpoint_id": "ep_abc",
+            }
+            proof.update(
+                {
+                    "attempt_failed": {"status": 502},
+                    "attempt_wrong": {"provider_name": "Other"},
+                    "attempt_byok": {"is_byok": True},
+                    "attempt_alias": {"model_permaslug": "other"},
+                }[self.mode]
+            )
+            item["provider_responses"] = [proof]
         if self.mode == "twice":
             item["provider_responses"] = [{}, {}]
         return item
@@ -223,7 +243,7 @@ class Sequence(unittest.TestCase):
         self.assertFalse(self.client.calls)
 
     def test_no_renewal_or_unlimited(self):
-        for mode in ("renew", "unlimited", "rate", "ambiguous"):
+        for mode in ("renew", "unlimited", "rate", "ambiguous", "not_bound"):
             self.client.mode = mode
             with self.assertRaises(p.PolicyError):
                 self.go()
@@ -267,6 +287,10 @@ class Sequence(unittest.TestCase):
             "overcharge",
             "wrong_cost",
             "twice",
+            "attempt_failed",
+            "attempt_wrong",
+            "attempt_byok",
+            "attempt_alias",
             "provider",
         ):
             with self.subTest(mode=mode):
@@ -281,6 +305,80 @@ class Sequence(unittest.TestCase):
                 self.assertFalse((self.path / "receipt-0.json").exists())
                 if mode == "alias":
                     self.assertTrue((self.path / "response-0.json").exists())
+
+    def test_paid_requires_verified_preflight_for_this_identity(self):
+        for uid in (None, "b" * 64, "a" * 64):
+            if uid:
+                (self.path / "preflight.json").write_text(
+                    json.dumps({"binding": uid, "utc": "2025-01-01T00:00:00+00:00"})
+                )
+            with (
+                patch.object(p, "STATE", self.path),
+                patch.object(p.sys, "argv", ["cli", "--paid-pair"]),
+                patch.object(p, "binding", return_value=("offline", "a" * 64)),
+                patch.object(p, "OpenRouter", return_value=self.client),
+                patch.object(p, "stage") as send,
+                self.assertRaises((p.PolicyError, FileNotFoundError)),
+            ):
+                p.main()
+            send.assert_not_called()
+
+    def test_operator_confirmation_and_masked_label(self):
+        import base64
+        from types import SimpleNamespace
+
+        key = "sk-or-v1-" + "mk0" + "x" * 40 + "abc"
+
+        def encode(value):
+            return base64.b64encode(value.encode()).decode()
+
+        def result(checked):
+            return SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    "\n".join(
+                        [
+                            "a1234567-1111-1111-1111-abcdabcdabcd",
+                            "token-plan-stg",
+                            "true",
+                            encode(checked),
+                            encode(key),
+                        ]
+                    )
+                ).encode(),
+            )
+
+        with (
+            patch.object(p.subprocess, "run", return_value=result("wrong")),
+            self.assertRaises(p.PolicyError),
+        ):
+            p.binding()
+        with patch.object(
+            p.subprocess, "run", return_value=result("fresh-capped-no-byok-v1")
+        ):
+            token, identity = p.binding()
+        self.assertEqual(token, key)
+        self.assertEqual(len(identity), 64)
+        self.assertTrue(
+            p.OpenRouter(key).matches_key_label(fixtures()["key"]["data"]["label"])
+        )
+        self.assertFalse(p.OpenRouter(key).matches_key_label("sk-or-v1-mk0...xyz"))
+
+    def test_preflight_is_repeatable_and_offline_with_doubles(self):
+        with (
+            patch.object(p, "STATE", self.path),
+            patch.object(p.sys, "argv", ["cli", "--preflight"]),
+            patch.object(p, "binding", return_value=("offline", "a" * 64)),
+            patch.object(p, "OpenRouter", return_value=self.client),
+            patch("builtins.print"),
+        ):
+            p.main()
+            p.main()
+            self.assertFalse(self.client.calls)
+            self.assertEqual(
+                json.loads((self.path / "preflight.json").read_text())["binding"],
+                "a" * 64,
+            )
 
     def test_binding_rejects_other_purpose_mutable_and_missing(self):
         from types import SimpleNamespace

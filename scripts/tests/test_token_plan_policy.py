@@ -11,7 +11,7 @@ from token_plan_policy import (
     PolicyError,
     audit_generation,
     audit_reply,
-    body,
+    build_probe_request,
     check_key,
 )
 
@@ -152,7 +152,7 @@ class VendorPolicyTest(unittest.TestCase):
     def test_fixed_request_and_round_trip_for_each_allowed_model(self):
         for model in MODELS:
             with self.subTest(model=model):
-                request = body(model, SLUG, CEILING)
+                request = build_probe_request(model, SLUG, CEILING)
                 self.assertEqual(
                     json.loads(json.dumps(request), parse_float=Decimal),
                     {
@@ -166,6 +166,7 @@ class VendorPolicyTest(unittest.TestCase):
                             "allow_fallbacks": False,
                             "require_parameters": True,
                             "max_price": {
+                                "request": 0,
                                 "prompt": Decimal("0.12"),
                                 "completion": Decimal("1.5"),
                             },
@@ -182,7 +183,7 @@ class VendorPolicyTest(unittest.TestCase):
 
     def test_body_refuses_aliases_slugs_with_wildcards_and_bad_ceiling(self):
         for model in ("openrouter/auto", MODEL + ":free", None, []):
-            self.assert_rejected("model", body, model, SLUG, CEILING)
+            self.assert_rejected("model", build_probe_request, model, SLUG, CEILING)
         for slug in (
             "",
             "*",
@@ -196,9 +197,13 @@ class VendorPolicyTest(unittest.TestCase):
             "fixture/fp8/us/fast/extra",
             [],
         ):
-            self.assert_rejected("provider_slug", body, MODEL, slug, CEILING)
+            self.assert_rejected(
+                "provider_slug", build_probe_request, MODEL, slug, CEILING
+            )
         for ceiling in ({}, {**CEILING, "request": "1"}, None):
-            self.assert_rejected("price_ceiling", body, MODEL, SLUG, ceiling)
+            self.assert_rejected(
+                "price_ceiling", build_probe_request, MODEL, SLUG, ceiling
+            )
         for value in (
             1,
             0.1,
@@ -214,7 +219,11 @@ class VendorPolicyTest(unittest.TestCase):
             Decimal("sNaN"),
         ):
             self.assert_rejected(
-                "price_ceiling", body, MODEL, SLUG, dict(CEILING, prompt=value)
+                "price_ceiling",
+                build_probe_request,
+                MODEL,
+                SLUG,
+                dict(CEILING, prompt=value),
             )
 
     def test_ceiling_rounding_can_only_tighten(self):
@@ -226,7 +235,9 @@ class VendorPolicyTest(unittest.TestCase):
         ):
             with self.subTest(rate=rate):
                 request = json.loads(
-                    json.dumps(body(MODEL, SLUG, dict(CEILING, prompt=rate))),
+                    json.dumps(
+                        build_probe_request(MODEL, SLUG, dict(CEILING, prompt=rate))
+                    ),
                     parse_float=Decimal,
                 )
                 actual = request["provider"]["max_price"]["prompt"]
