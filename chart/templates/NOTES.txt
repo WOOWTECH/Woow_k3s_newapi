@@ -1,5 +1,10 @@
 new-api {{ .Chart.AppVersion }} is installing in namespace {{ .Release.Namespace }}.
 
+{{ if .Values.tokenPlanPrivate.enabled -}}
+Private staging only. Never publish DNS, a tunnel or a public ingress.
+Pre-provision the runtime Secret and namespace Issuer. Follow docs/TOKEN-PLAN-PRIVATE.md.
+Provider egress and the Odoo client are not enabled by this release.
+{{ else -}}
 FIRST RUN: the setup wizard (POST /api/setup) makes whoever calls it first
 the root user. Finish it through a port-forward BEFORE the public hostname
 gets a DNS record:
@@ -8,4 +13,5 @@ gets a DNS record:
   NEWAPI_ROOT_USER=<admin name> scripts/bootstrap-root.sh http://127.0.0.1:3300
 
 Public URL (after DNS): {{ .Values.publicUrl }}
+{{ end -}}
 Backups: CronJob {{ include "newapi.fullname" . }}-pg-backup ({{ .Values.backup.schedule }} Asia/Taipei)
