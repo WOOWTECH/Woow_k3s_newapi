@@ -275,6 +275,21 @@ class TransportTests(unittest.TestCase):
         conn.stop_timer.assert_called_once()
         conn.close.assert_called_once()
 
+    def test_total_deadline_caps_later_reads_and_refuses_late_paid_post(self):
+        client = transport.OpenRouter("fixture-only")
+        with patch.object(transport, "monotonic", return_value=100) as clock:
+            with transport.request_deadline(32):
+                factory, _ = self.mock_connection(wire())
+                clock.return_value = 130
+                self.assertEqual(client.key_info(), {})
+                self.assertEqual(factory.call_args.args[1], 132)
+                clock.return_value = 133
+                with self.assertRaises(transport.Refused):
+                    client.chat({"model": MODEL})
+                self.assertEqual(factory.call_count, 1)
+            with self.assertRaises(ValueError), transport.request_deadline(False):
+                pass
+
     def test_post_timeout_and_verifying_context(self):
         factory, conn = self.mock_connection(wire(b"{}"))
         deadline_start = monotonic()

@@ -4,7 +4,8 @@ import json
 import re
 import socket
 import ssl
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from http.client import HTTPException, HTTPResponse, HTTPSConnection
 from queue import Empty, Queue
@@ -52,6 +53,23 @@ _JSON_MEDIA = re.compile(
     r'application/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?',
     re.IGNORECASE | re.ASCII,
 )
+
+
+_DEADLINE = ContextVar("token_plan_supplier_deadline", default=None)
+
+
+@contextmanager
+def request_deadline(seconds):
+    """Share a monotonic supplier cutoff across key, endpoints, chat and generation."""
+    if type(seconds) is not int or not 1 <= seconds <= 35:
+        raise ValueError("invalid_budget")
+    stop = monotonic() + seconds
+    prior = _DEADLINE.get()
+    token = _DEADLINE.set(stop if prior is None else min(prior, stop))
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(token)
 
 
 def _remaining(deadline):
@@ -326,7 +344,15 @@ class OpenRouter:
         return data
 
     def _request(self, method, path, body=None):
-        deadline = monotonic() + (_GET_TIMEOUT if method == "GET" else _POST_TIMEOUT)
+        start = monotonic()
+        deadline = start + (_GET_TIMEOUT if method == "GET" else _POST_TIMEOUT)
+        stop = _DEADLINE.get()
+        if stop is not None:
+            # Keep the full POST timeout and a separate reconciliation window.
+            # Never start a paid dispatch with only a few seconds left.
+            if stop - start <= (20 if method == "POST" else 0):
+                raise Refused("transport")
+            deadline = min(deadline, stop)
         headers = {
             "Authorization": "Bearer " + self._key,
             "Accept": "application/json",
