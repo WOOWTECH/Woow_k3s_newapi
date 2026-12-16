@@ -22,6 +22,10 @@ Apporo 那套和 WOOW 正式站內容一致，values 只差網址、語言、呼
 - 動到 Apporo 檔案（路徑含 `apporo`）的 PR 嚴格檢查：Apporo 決定過的值、AI 條款寫給顧客的事（保留 180 天、備份 7 天、Cloudflare、未修改的 New API），以及和 WOOW 正式站一致。
 - 目前沒有東西會自動同步 values（每日同步工具已合併，但排程還沒裝；裝好後也只會告警）：Apporo 另開 PR 跟上，安裝與每次 `helm upgrade` 前先跑 `scripts/apporo_checks.py --strict`。細節見 [docs/APPORO-K3S.md](docs/APPORO-K3S.md)〈CI 與檢查〉。
 
+## Token Plan 驗收
+
+維運人員可先執行[隔離供應商驗收](docs/TOKEN-PLAN-PROBE.md)，再依[逐筆對帳說明](docs/TOKEN-PLAN-REVIEW.md)核對未決費用。這兩個工具都不會開啟方案銷售。
+
 ## 架構
 
 | 元件 | 說明 |

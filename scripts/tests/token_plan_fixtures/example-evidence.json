@@ -1,0 +1,54 @@
+{
+  "environment": "staging",
+  "window_digest": "5b9bb9779d8de546a9e7ee9d46c56f29d788f201bd7ab671e5266184950bb0f0",
+  "cases": [
+    {
+      "provider_request_digest": "7fb1ac13328aad6d6b8e058cd125b557cb59d87f3e7c9914a438a5a31be1d7d2",
+      "event": "alias_rejected",
+      "delivery": "unknown",
+      "consent": "unknown",
+      "supplier": "unknown",
+      "cost": null
+    },
+    {
+      "provider_request_digest": "f67dd20c7d68b0bbf70f45377d423aee65f226f6e370d97750bd2a3ed86cb17a",
+      "event": "upstream_402",
+      "delivery": "unknown",
+      "consent": "unknown",
+      "supplier": "unknown",
+      "cost": null
+    },
+    {
+      "provider_request_digest": "f2849a5089a524afb776c87566d6ba64db5ab1bbb19d1ab5f2d5d97d85a54c6c",
+      "event": "success",
+      "delivery": "unknown",
+      "consent": "unknown",
+      "supplier": "unknown",
+      "cost": {
+        "prompt": 2000,
+        "output": 8,
+        "cached": 1000,
+        "input_rate": 195000,
+        "output_rate": 780000,
+        "cache_rate": 39000,
+        "basis_verified": true
+      }
+    },
+    {
+      "provider_request_digest": "a30faf6130a94d47b81cc3c5a81507577a96324cc287b8142400e6c5e959f303",
+      "event": "success",
+      "delivery": "unknown",
+      "consent": "unknown",
+      "supplier": "unknown",
+      "cost": {
+        "prompt": 2000,
+        "output": 8,
+        "cached": 0,
+        "input_rate": 195000,
+        "output_rate": 780000,
+        "cache_rate": 39000,
+        "basis_verified": true
+      }
+    }
+  ]
+}

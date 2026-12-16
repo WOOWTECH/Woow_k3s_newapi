@@ -1,0 +1,495 @@
+"""Bounded staging-only acceptance. No command-line key, free-form prompt or automatic retry."""
+
+import base64
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from decimal import Decimal as D
+from pathlib import Path
+from typing import NamedTuple
+
+from token_plan_policy import (
+    _ID,
+    _KEY_NAME,
+    MODELS,
+    PolicyError,
+    audit_generation,
+    audit_reply,
+    build_probe_request,
+    check_key,
+)
+from token_plan_transport import OpenRouter, Refused
+
+
+class EndpointPin(NamedTuple):
+    slug: str
+    provider: str
+    prompt: str
+    completion: str
+    cache: str
+
+
+PINS = {
+    MODELS[0]: EndpointPin("wafer/us", "Wafer", "0.05", "0.48", "0.018"),
+    MODELS[1]: EndpointPin("z-ai/fp8", "Z.AI", "0.15", "0.50", "0.03"),
+    MODELS[2]: EndpointPin("minimax", "Minimax", "0.30", "1.20", "0.06"),
+}
+NAMESPACE = "paas-stg-system"
+NAME = _KEY_NAME
+STATE = Path.home() / ".woow-token-plan-staging-1216"
+
+
+def require(ok, code):
+    if not ok:
+        raise PolicyError(code)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def price(row, field):
+    v = D(str(row.get(field, "0")))
+    require(v.is_finite() and v >= 0 and v <= 1, "invalid_price")
+    return v * 1_000_000
+
+
+def endpoint(model, entry):
+    slug, provider, inp, out, cache = PINS[model]
+    matches = [
+        r
+        for r in entry["endpoints"]
+        if r["tag"] == slug or r["tag"].startswith(slug + "/")
+    ]
+    require(len(matches) == 1, "ambiguous_endpoint")
+    row = matches[0]
+    require(
+        row["tag"] == slug
+        and row["provider_name"] == provider
+        and row["model_id"] == model,
+        "route_changed",
+    )
+    require(
+        type(row["status"]) is int
+        and row["status"] == 0
+        and row.get("service_tier") is None,
+        "endpoint_down",
+    )
+    require(
+        row["context_length"] >= 65536
+        and row["max_completion_tokens"] >= 4096
+        and (row.get("max_prompt_tokens") is None or row["max_prompt_tokens"] >= 65528),
+        "endpoint_limits",
+    )
+    require("max_tokens" in row["supported_parameters"], "endpoint_unsupported")
+    prices = row["pricing"]
+    require(
+        set(prices)
+        <= {
+            "prompt",
+            "completion",
+            "input_cache_read",
+            "input_cache_write",
+            "discount",
+            "request",
+            "internal_reasoning",
+            "image",
+            "web_search",
+            "audio",
+        },
+        "unpriced_metric",
+    )
+    require(
+        all(
+            price(prices, k) == 0
+            for k in set(prices) - {"prompt", "completion", "input_cache_read"}
+        ),
+        "extra_price",
+    )
+    require(
+        tuple(price(prices, k) for k in ("prompt", "completion", "input_cache_read"))
+        == tuple(map(D, (inp, out, cache))),
+        "price_changed",
+    )
+    admitted = build_probe_request(model, slug, {"prompt": inp, "completion": out})
+    return admitted
+
+
+def store_exclusive(folder, name, record):
+    path = folder / name
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        raise PolicyError("attempt_already_exists") from None
+    with os.fdopen(fd, "w") as fp:
+        json.dump(record, fp, sort_keys=True)
+        fp.flush()
+        os.fsync(fp.fileno())
+    parent = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def validate_text_reply(model, raw, receipt):
+    # Only nonbillable provider metadata may be omitted from the gateway's public representation.
+    require(
+        raw.get("provider") == PINS[model].provider
+        and raw.get("object") == "chat.completion",
+        "provider_mismatch",
+    )
+    require(
+        raw.get("service_tier") in (None, "default") and not receipt["cache_write"],
+        "extra_cost",
+    )
+    usage = raw["usage"]
+    fields = {
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "prompt_tokens_details",
+        "completion_tokens_details",
+        "cost",
+        "is_byok",
+        "cost_details",
+        "server_tool_use",
+    }
+    require(not set(usage) - fields, "unknown_cost_field")
+    for field, allowed in [
+        ("prompt_tokens_details", {"cached_tokens", "cache_write_tokens"}),
+        ("completion_tokens_details", {"reasoning_tokens"}),
+        ("server_tool_use", set()),
+    ]:
+        values = usage.get(field, {})
+        require(
+            isinstance(values, dict)
+            and all(
+                type(v) is int and v == 0 for k, v in values.items() if k not in allowed
+            ),
+            "extra_units",
+        )
+    choice = raw["choices"][0]
+    require(
+        type(choice.get("index")) is int
+        and choice["index"] == 0
+        and choice.get("logprobs") is None,
+        "choice_mismatch",
+    )
+    msg = choice["message"]
+    require(
+        not any(
+            msg.get(k)
+            for k in (
+                "images",
+                "audio",
+                "annotations",
+                "tool_calls",
+                "refusal",
+                "function_call",
+            )
+        ),
+        "unsupported_message",
+    )
+    require(type(raw.get("created")) is int and raw["created"] > 0, "created")
+    require(
+        usage.get("completion_tokens_details", {}).get("reasoning_tokens", 0)
+        < receipt["completion_tokens"],
+        "hidden_only",
+    )
+
+
+def key_status(client, fresh):
+    data = client.key_info()
+    remaining = check_key(
+        data, fresh=fresh, trusted_binding=client.matches_key_label(data.get("label"))
+    )
+    used = D(str(data["usage"]))
+    limit = D(str(data["limit"]))
+    require(limit == D("0.03") and used + remaining == limit, "key_usage_drift")
+    return used, remaining
+
+
+def cluster_claim(index, identity):
+    """Create only. A conflict or uncertain result must stop before any paid POST."""
+    marker = {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "immutable": True,
+        "metadata": {
+            "namespace": NAMESPACE,
+            "name": f"{NAME}-attempt-{index}",
+            "labels": {"woowtech.io/purpose": "token-plan-stg"},
+            "annotations": {"woowtech.io/binding-sha256": identity},
+        },
+    }
+    result = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            "woow-k3s",
+            "-n",
+            NAMESPACE,
+            "create",
+            "-f",
+            "-",
+            "-o",
+            "name",
+        ],
+        input=json.dumps(marker).encode(),
+        capture_output=True,
+        timeout=25,
+        check=False,
+    )
+    require(result.returncode == 0, "cluster_attempt_not_acquired")
+
+
+def previous_chain(folder, index, identity):
+    expected = D(0)
+    seen = set()
+    for n in range(index):
+        reserve = json.loads((folder / f"attempt-{n}.json").read_text())
+        event = json.loads((folder / f"receipt-{n}.json").read_text())
+        reference = json.loads((folder / f"response-{n}.json").read_text())
+        receipt = event["receipt"]
+        cost = D(receipt["cost"])
+        digest = receipt["response_id_sha256"]
+        require(
+            all(
+                r["binding"] == identity and r["index"] == n
+                for r in (reserve, event, reference)
+            )
+            and event["ok"] is True
+            and reserve["status"] == "reserved_no_retry"
+            and event["model"] == reserve["model"] == MODELS[n]
+            and D(reserve["before_usd"]) == expected
+            and event["provider"] == PINS[MODELS[n]].provider
+            and event["client_posts"] == 1
+            and event["customer_charge"] is False
+            and reference["response_id_sha256"] == digest
+            and re.fullmatch("[a-f0-9]{64}", digest)
+            and digest not in seen
+            and D(0) < cost <= D("0.001")
+            and expected + cost == D(event["cumulative_usd"]),
+            "previous_receipt",
+        )
+        expected += cost
+        seen.add(digest)
+    return expected, seen
+
+
+def stage(client, index, folder, identity, *, clock=time.sleep, claim=cluster_claim):
+    require(
+        type(index) is int
+        and 0 <= index < 3
+        and re.fullmatch("[a-f0-9]{64}", identity),
+        "binding",
+    )
+    model = MODELS[index]
+    require(not (folder / f"attempt-{index}.json").exists(), "attempt_already_exists")
+    before_expected, seen = previous_chain(folder, index, identity)
+    if index == 0:
+        for later in MODELS[1:]:
+            endpoint(later, client.endpoint_data(later))
+    admitted = endpoint(model, client.endpoint_data(model))
+    before, remaining = key_status(client, index == 0)
+    require(before == before_expected and remaining >= D("0.001"), "uncertain_balance")
+    request_hash = hashlib.sha256(
+        json.dumps(admitted, sort_keys=True).encode()
+    ).hexdigest()
+    store_exclusive(
+        folder,
+        f"attempt-{index}.json",
+        {
+            "utc": now(),
+            "index": index,
+            "model": model,
+            "binding": identity,
+            "body_sha256": request_hash,
+            "before_usd": str(before),
+            "status": "reserved_no_retry",
+        },
+    )
+    claim(index, identity)
+    raw = client.chat(admitted)
+    # Persist a compact diagnostic reference even when the provider returned a wrong model.
+    if type(raw) is dict and type(raw.get("id")) is str and _ID.fullmatch(raw["id"]):
+        store_exclusive(
+            folder,
+            f"response-{index}.json",
+            {
+                "index": index,
+                "binding": identity,
+                "response_id_sha256": hashlib.sha256(
+                    raw["id"].encode("ascii")
+                ).hexdigest(),
+                "utc": now(),
+            },
+        )
+    receipt = audit_reply(model, raw)
+    validate_text_reply(model, raw, receipt)
+    require(
+        receipt["prompt_tokens"] <= 128
+        and receipt["completion_tokens"] <= 8
+        and D(0) < D(receipt["cost"]) <= D("0.001"),
+        "amount_review",
+    )
+    inp, out, cache = map(D, PINS[model][2:])
+    expected = (
+        (receipt["prompt_tokens"] - receipt["cache_read"]) * inp
+        + receipt["cache_read"] * cache
+        + receipt["completion_tokens"] * out
+    ) / 1_000_000
+    require(expected == D(receipt["cost"]), "charge_differs_from_endpoint")
+    require(receipt["response_id_sha256"] not in seen, "duplicate_generation")
+    # GETs may lag. The POST above can never be repeated when receipt retrieval fails.
+    clock(3)
+    generation = client.generation(raw["id"])
+    require(
+        generation.get("provider_name") == PINS[model].provider, "generation_provider"
+    )
+    require(
+        generation.get("native_tokens_prompt") == receipt["prompt_tokens"]
+        and generation.get("native_tokens_completion") == receipt["completion_tokens"],
+        "native_usage_review",
+    )
+    audit_generation(model, generation, receipt)
+    after, _ = key_status(client, False)
+    require(after - before == D(receipt["cost"]), "unreconciled_cost")
+    event = {
+        "index": index,
+        "utc": now(),
+        "binding": identity,
+        "model": model,
+        "ok": True,
+        "receipt": receipt,
+        "vendor_attempt_detail": bool(generation.get("provider_responses")),
+        "client_posts": 1,
+        "vendor_retry_independently_verified": False,
+        "provider": PINS[model].provider,
+        "cumulative_usd": str(after),
+        "customer_charge": False,
+    }
+    store_exclusive(folder, f"receipt-{index}.json", event)
+    return event
+
+
+def binding():
+    # Only this purpose-created immutable Secret. Values stay in the process and TLS transport.
+    fmt = '{.metadata.uid}{"\\n"}{.metadata.labels.woowtech\\.io/purpose}{"\\n"}{.immutable}{"\\n"}{.data.operator-confirmed}{"\\n"}{.data.api-key}'
+    proc = subprocess.run(
+        [
+            "kubectl",
+            "--context",
+            "woow-k3s",
+            "-n",
+            NAMESPACE,
+            "get",
+            "secret",
+            NAME,
+            "-o",
+            "jsonpath=" + fmt,
+        ],
+        capture_output=True,
+        timeout=25,
+        check=False,
+    )
+    require(proc.returncode == 0, "dedicated_secret_unavailable")
+    fields = proc.stdout.decode("ascii").splitlines()
+    require(len(fields) == 5, "incomplete_binding")
+    uid, purpose, immutable, confirmation, encoded = fields
+    require(
+        base64.b64decode(confirmation, validate=True) == b"fresh-capped-no-byok-v1",
+        "operator_confirmation",
+    )
+    require(
+        purpose == "token-plan-stg"
+        and immutable == "true"
+        and re.fullmatch("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", uid),
+        "wrong_secret",
+    )
+    token = base64.b64decode(encoded, validate=True).decode("ascii")
+    require(re.fullmatch(r"sk-or-v1-[A-Za-z0-9_-]{40,160}", token), "invalid_key_type")
+    return token, hashlib.sha256(
+        (NAMESPACE + "/" + NAME + "/" + uid).encode()
+    ).hexdigest()
+
+
+def route_digest():
+    return hashlib.sha256(json.dumps(PINS, sort_keys=True).encode()).hexdigest()
+
+
+def main():
+    if not sys.argv[1:]:
+        print("Preview only. No credentials read. No network calls.")
+        for model in MODELS:
+            print(model, PINS[model][0], "max_tokens=8")
+        return
+    (action,) = sys.argv[1:]
+    require(action in ["--preflight", "--paid-pair", "--paid-minimax"], "unknown_mode")
+    key, identity = binding()
+    client = OpenRouter(key)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    require(
+        not STATE.is_symlink()
+        and STATE.stat().st_uid == os.geteuid()
+        and not STATE.stat().st_mode & 0o077,
+        "private_directory",
+    )
+    if action == "--preflight":
+        for m in MODELS:
+            endpoint(m, client.endpoint_data(m))
+        key_status(client, True)
+        if not (STATE / "preflight.json").exists():
+            store_exclusive(
+                STATE,
+                "preflight.json",
+                {"binding": identity, "utc": now(), "routes": route_digest()},
+            )
+    proof = json.loads((STATE / "preflight.json").read_text())
+    require(
+        proof["binding"] == identity
+        and proof.get("routes") == route_digest()
+        and datetime.datetime.fromisoformat(proof["utc"])
+        <= datetime.datetime.now(datetime.timezone.utc),
+        "preflight_mismatch",
+    )
+    if action == "--preflight":
+        print("Dedicated key and routes verified, inference requests 0")
+        return
+    for i in [0, 1] if action == "--paid-pair" else [2]:
+        result = stage(client, i, STATE, identity)
+        print(
+            "Receipt verified",
+            result["model"],
+            result["receipt"]["cost"],
+            "USD",
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        ArithmeticError,
+        KeyError,
+        OSError,
+        RecursionError,
+        TypeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ) as e:
+        print(
+            "Acceptance blocked",
+            str(e)
+            if isinstance(e, (PolicyError, Refused)) and re.fullmatch("[a-z_]+", str(e))
+            else type(e).__name__,
+            "Do not retry a reserved request.",
+        )
+        sys.exit(2)
