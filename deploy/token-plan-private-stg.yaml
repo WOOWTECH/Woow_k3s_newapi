@@ -1,0 +1,25 @@
+# Private, isolated staging scaffold. No Odoo connection or provider access.
+tokenPlanPrivate:
+  enabled: true
+publicUrl: https://token-plan-https.new-api-token-plan-stg.svc.cluster.local
+newapi:
+  trustedProxies: 127.0.0.1/32
+  env:
+    ERROR_LOG_ENABLED: "false"
+slave:
+  replicas: 0
+postgres:
+  size: 2Gi
+backup:
+  enabled: true
+  suspend: false
+  size: 2Gi
+cloudflared:
+  enabled: false
+proxy:
+  enabled: false
+tests:
+  enabled: false
+networkPolicy:
+  clients: []
+  upstreams: []

@@ -1,0 +1,143 @@
+{{- $enabled := .Values.tokenPlanPrivate.enabled -}}
+{{- $name := eq .Release.Name "token-plan-relay-stg" -}}
+{{- $ns := eq .Release.Namespace "new-api-token-plan-stg" -}}
+{{- if not (kindIs "bool" $enabled) }}{{ fail "tokenPlanPrivate.enabled must be boolean" }}{{ end -}}
+{{- if and (or $enabled $name $ns) (not (and $enabled $name $ns)) -}}
+{{- fail "private Token Plan requires token-plan-relay-stg in new-api-token-plan-stg and explicit opt-in" -}}
+{{- end -}}
+{{- if $enabled -}}
+{{- range $feature := list "cloudflared" "tests" "proxy" "monitoring" "retention" "encryptedBackup" -}}
+{{- if not (deepEqual false (index $.Values $feature "enabled")) }}{{ fail (printf "disable %s on private staging" $feature) }}{{ end -}}
+{{- end -}}
+{{- if or .Values.networkPolicy.clients .Values.networkPolicy.upstreams .Values.newapi.extraEnv (ne (toString .Values.slave.replicas) "0") -}}
+{{- fail "private Token Plan forbids extra clients, upstreams, environment overrides or slaves" -}}
+{{- end -}}
+{{- $host := "token-plan-https.new-api-token-plan-stg.svc.cluster.local" -}}
+{{- if or (ne .Values.publicUrl (printf "https://%s" $host)) (ne .Values.newapi.trustedProxies "127.0.0.1/32") -}}
+{{- fail "unexpected Token Plan origin or trusted proxy" -}}
+{{- end -}}
+{{- $safe := dict "TZ" "Asia/Taipei" "DEFAULT_LANGUAGE" "zh-TW" "TASK_PLUGIN_ENABLED" "false" "BATCH_UPDATE_ENABLED" "false" "ERROR_LOG_ENABLED" "false" "GENERATE_DEFAULT_TOKEN" "false" "STREAMING_TIMEOUT" "300" "REDIS_POOL_SIZE" "50" "SQL_MAX_OPEN_CONNS" "40" "SQL_MAX_IDLE_CONNS" "10" -}}
+{{- if not (deepEqual $safe .Values.newapi.env) }}{{ fail "unexpected private relay environment" }}{{ end -}}
+{{- if or (not .Values.backup.enabled) .Values.backup.suspend }}{{ fail "private staging requires its own scheduled backup" }}{{ end -}}
+{{- $cfg := .Files.Get "files/token-plan-nginx.conf" | required "private edge config missing" -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: token-plan-https
+data:
+  nginx.conf: |
+{{ $cfg | indent 4 }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: token-plan-https
+spec:
+  secretName: token-plan-https-tls
+  dnsNames: [{{ $host | quote }}]
+  issuerRef:
+    kind: Issuer
+    name: token-plan-stg-private-ca
+    group: cert-manager.io
+  privateKey:
+    rotationPolicy: Always
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: token-plan-https
+spec:
+  replicas: 1
+  selector:
+    matchLabels: &edge
+      app.kubernetes.io/name: token-plan-https
+      app.kubernetes.io/instance: token-plan-relay-stg-edge
+  template:
+    metadata:
+      labels: *edge
+      annotations:
+        checksum/nginx: {{ $cfg | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "newapi.affinity" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: nginx
+          image: docker.io/nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
+          command: ["nginx", "-g", "daemon off;", "-c", "/config/nginx.conf"]
+          ports:
+            - {name: https, containerPort: 8443}
+          readinessProbe:
+            tcpSocket: {port: https}
+          securityContext:
+            {{- include "newapi.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: token-plan-https}
+        - name: tls
+          secret: {secretName: token-plan-https-tls, defaultMode: 288}
+        - name: tmp
+          emptyDir: {sizeLimit: 32Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: token-plan-https
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: token-plan-https
+    app.kubernetes.io/instance: token-plan-relay-stg-edge
+  ports:
+    - {name: https, port: 443, targetPort: https}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: token-plan-https-traffic
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: token-plan-https
+      app.kubernetes.io/instance: token-plan-relay-stg-edge
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: paas-stg-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: paas-odoo-platform-stg
+              app.kubernetes.io/component: server
+      ports: [{protocol: TCP, port: 8443}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: newapi
+              app.kubernetes.io/instance: token-plan-relay-stg
+              newapi.woowtech.io/serves-relay: "true"
+      ports: [{protocol: TCP, port: 3000}]
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports: [{protocol: TCP, port: 53}, {protocol: UDP, port: 53}]
+{{- end }}
