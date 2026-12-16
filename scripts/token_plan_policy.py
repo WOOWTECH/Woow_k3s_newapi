@@ -9,7 +9,7 @@ endpoint slug that matches exactly one eligible endpoint.
 import re
 from decimal import Decimal
 from hashlib import sha256
-from math import isfinite, nextafter
+from math import isfinite
 
 __all__ = [
     "PolicyError",
@@ -17,17 +17,22 @@ __all__ = [
     "audit_reply",
     "build_probe_request",
     "check_key",
+    "output_limit",
 ]
 
 _KEY_NAME = "woow-token-plan-stg-1216"
 _LIMIT = Decimal("0.03")
-_MAX_OUTPUT = 8
 MODELS = (
     "deepseek/deepseek-v4.1-flash",
     "z-ai/glm-5.3-flash",
     "minimax/minimax-m3",
 )
 _MODELS = frozenset(MODELS)
+_OUTPUT_LIMITS = {
+    MODELS[0]: 8,
+    MODELS[1]: 256,
+    MODELS[2]: 256,
+}
 _CANONICAL = dict(
     zip(
         MODELS,
@@ -70,6 +75,12 @@ def _object(value, code):
 
 def _model(model):
     _require(type(model) is str and model in _MODELS, "model")
+
+
+def output_limit(model) -> int:
+    """Return the acceptance limit for one approved model."""
+    _model(model)
+    return _OUTPUT_LIMITS[model]
 
 
 def _decimal(value, code):
@@ -155,12 +166,10 @@ def _wire_price(value):
     price = _decimal(value, "price_ceiling")
     number = float(price)
     _require(isfinite(number), "price_ceiling")
-    # JSON uses a shortest-round-trip decimal for a float. Round down if that
-    # conversion would otherwise loosen the supplied ceiling.
-    if Decimal(str(number)) > price:
-        number = nextafter(number, 0.0)
     _require(price == 0 or number > 0, "price_ceiling")
-    return number
+    # Send the validated decimal value as a JSON string. The float conversion
+    # above is retained only for the existing overflow/underflow rejection.
+    return format(price, "f")
 
 
 def build_probe_request(model, slug, ceiling) -> dict:
@@ -172,18 +181,24 @@ def build_probe_request(model, slug, ceiling) -> dict:
     )
     ceiling = _object(ceiling, "price_ceiling")
     _require(ceiling.keys() == {"prompt", "completion"}, "price_ceiling")
+    limit = output_limit(model)
     return {
         "model": model,
         "messages": [{"role": "user", "content": "Reply OK."}],
-        "max_tokens": _MAX_OUTPUT,
+        "max_tokens": limit,
         "stream": False,
+        "reasoning": (
+            {"enabled": False}
+            if model == MODELS[0]
+            else {"effort": "low", "exclude": True}
+        ),
         "provider": {
             "only": [slug],
             "order": [slug],
             "allow_fallbacks": False,
             "require_parameters": True,
             "max_price": {
-                "request": 0,
+                "request": _wire_price("0"),
                 "prompt": _wire_price(ceiling["prompt"]),
                 "completion": _wire_price(ceiling["completion"]),
             },
@@ -191,10 +206,10 @@ def build_probe_request(model, slug, ceiling) -> dict:
     }
 
 
-def _tokens(values, code):
+def _tokens(values, code, *, max_output):
     prompt = _count(values.get("prompt_tokens"), code, minimum=1)
     completion = _count(
-        values.get("completion_tokens"), code, minimum=1, maximum=_MAX_OUTPUT
+        values.get("completion_tokens"), code, minimum=1, maximum=max_output
     )
     total = _count(values.get("total_tokens"), code)
     cache_read = _count(values.get("cache_read"), code, maximum=prompt)
@@ -208,6 +223,7 @@ def _tokens(values, code):
 def audit_reply(model, raw) -> dict:
     """Allowlist the two cache counters, token totals, USD cost and ID digest."""
     _model(model)
+    limit = output_limit(model)
     raw = _object(raw, "reply_shape")
     _require("error" not in raw and raw.get("model") == model, "reply_model")
     digest = _hash_id(raw.get("id"), "reply_id")
@@ -245,6 +261,7 @@ def audit_reply(model, raw) -> dict:
             "cache_write": cache.get("cache_write_tokens"),
         },
         "reply_usage",
+        max_output=limit,
     )
     completion_details = usage.get("completion_tokens_details")
     if completion_details is not None:
@@ -269,16 +286,20 @@ def audit_generation(model, raw_generation_data, receipt) -> bool:
     is advisory. The nullable native_tokens_cached field confirms cache reads.
     """
     _model(model)
+    limit = output_limit(model)
     receipt = _object(receipt, "receipt_shape")
     _require(receipt.keys() == _RECEIPT_FIELDS, "receipt_shape")
-    _tokens(receipt, "receipt_usage")
+    _tokens(receipt, "receipt_usage", max_output=limit)
     digest = receipt["response_id_sha256"]
     _require(type(digest) is str and _DIGEST.fullmatch(digest), "receipt_id")
     _require(type(receipt["cost"]) is str, "receipt_cost")
     cost = _cost(receipt["cost"], "receipt_cost")
 
     data = _object(raw_generation_data, "generation_shape")
-    _require("error" not in data and data.get("model") == model, "generation_model")
+    _require("error" not in data, "generation_model")
+    reported_model = data.get("model")
+    canonical_model = reported_model == _CANONICAL[model]
+    _require(reported_model == model or canonical_model, "generation_model")
     _require(_hash_id(data.get("id"), "generation_id") == digest, "generation_id")
     _require(
         data.get("finish_reason") == "stop"
@@ -288,7 +309,7 @@ def audit_generation(model, raw_generation_data, receipt) -> bool:
     )
     _require(data.get("is_byok") is False, "generation_byok")
     attempts = data.get("provider_responses")
-    if attempts is not None:
+    if canonical_model or attempts is not None:
         _require(type(attempts) is list and len(attempts) == 1, "generation_attempts")
         attempt = _object(attempts[0], "generation_attempts")
         _require(
@@ -304,21 +325,29 @@ def audit_generation(model, raw_generation_data, receipt) -> bool:
             "generation_attempts",
         )
 
-    prompt = _count(data.get("tokens_prompt"), "generation_usage", minimum=1)
-    completion = _count(
+    normalized_prompt = _count(data.get("tokens_prompt"), "generation_usage", minimum=1)
+    normalized_output = _count(
         data.get("tokens_completion"),
         "generation_usage",
         minimum=1,
-        maximum=_MAX_OUTPUT,
+        maximum=limit,
+    )
+    prompt = _count(
+        data.get("native_tokens_prompt", normalized_prompt),
+        "generation_usage",
+        minimum=1,
+    )
+    completion = _count(
+        data.get("native_tokens_completion", normalized_output),
+        "generation_usage",
+        minimum=1,
+        maximum=limit,
     )
     _require(
         prompt == receipt["prompt_tokens"]
         and completion == receipt["completion_tokens"],
         "generation_usage",
     )
-    native_output = data.get("native_tokens_completion")
-    if native_output is not None:
-        _count(native_output, "generation_usage", maximum=_MAX_OUTPUT)
     _require("native_tokens_cached" in data, "generation_cache")
     cached = data["native_tokens_cached"]
     if cached is not None or receipt["cache_read"]:

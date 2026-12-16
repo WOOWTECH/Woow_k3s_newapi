@@ -7,7 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal as D
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import token_plan_probe as p
@@ -28,7 +28,7 @@ def model_data(model):
         "provider_name": provider,
         "context_length": 65536,
         "max_completion_tokens": 4096,
-        "supported_parameters": ["max_tokens"],
+        "supported_parameters": ["max_tokens", "reasoning"],
         "service_tier": None,
         "status": 0,
         "pricing": {
@@ -74,10 +74,18 @@ class Fake:
         assert request["provider"]["only"] == request["provider"]["order"] == [slug]
         assert (
             not request["provider"]["allow_fallbacks"]
-            and request["max_tokens"] == 8
+            and request["max_tokens"] == (8 if model == p.MODELS[0] else 256)
             and request["stream"] is False
         )
         assert request["messages"] == [{"role": "user", "content": "Reply OK."}]
+        assert request["reasoning"] == (
+            {"enabled": False}
+            if model == p.MODELS[0]
+            else {"effort": "low", "exclude": True}
+        )
+        assert all(
+            isinstance(v, str) for v in request["provider"]["max_price"].values()
+        )
         self.calls.append(model)
         if self.mode == "timeout":
             raise TimeoutError
@@ -148,6 +156,10 @@ class Sequence(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)
         self.client = Fake()
+        self.sleep = Mock()
+        self.enterContext(
+            patch("socket.create_connection", side_effect=AssertionError("socket"))
+        )
 
     def go(self, i=0, who="a" * 64):
         return p.stage(
@@ -155,9 +167,82 @@ class Sequence(unittest.TestCase):
             i,
             self.path,
             who,
-            clock=lambda t: None,
+            clock=self.sleep,
             claim=lambda index, binding: None,
         )
+
+    def test_reasoning_parameter_must_be_advertised(self):
+        row = model_data(p.MODELS[2])
+        row["endpoints"][0]["supported_parameters"] = ["max_tokens"]
+        with self.assertRaisesRegex(p.PolicyError, "endpoint_unsupported"):
+            p.endpoint(p.MODELS[2], row)
+
+    def test_native_usage_if_normalized_count_differs(self):
+        self.go()
+        self.go(1)
+        chat, gen = self.client.chat, self.client.generation
+
+        def cached(request):
+            raw = chat(request)
+            self.client.used -= self.client.cost
+            self.client.cost = D("0.00003318")
+            self.client.used += self.client.cost
+            raw["usage"].update(
+                prompt_tokens=201,
+                completion_tokens=3,
+                total_tokens=204,
+                prompt_tokens_details={"cached_tokens": 128, "cache_write_tokens": 0},
+                completion_tokens_details={"reasoning_tokens": 0},
+                cost=self.client.cost,
+            )
+            return raw
+
+        def usage(ref):
+            return dict(
+                gen(ref),
+                tokens_prompt=3,
+                tokens_completion=1,
+                native_tokens_prompt=201,
+                native_tokens_completion=3,
+                native_tokens_cached=128,
+            )
+
+        with (
+            patch.object(self.client, "chat", cached),
+            patch.object(self.client, "generation", usage),
+        ):
+            evidence = self.go(2)
+        self.assertEqual(evidence["receipt"]["cost"], "0.00003318")
+        self.assertEqual(len(self.client.calls), 3)
+
+    def test_unexpected_generation_has_safe_evidence_only(self):
+        gen = self.client.generation
+
+        def different(ref):
+            return dict(
+                gen(ref),
+                streamed=True,
+                model="untrusted sample",
+                tokens_prompt=3,
+                tokens_completion=1,
+            )
+
+        with (
+            patch.object(self.client, "generation", different),
+            self.assertRaises(p.PolicyError),
+        ):
+            self.go()
+        self.assertFalse((self.path / "receipt-0.json").exists())
+        text = (self.path / "check-0.json").read_text()
+        data = json.loads(text)
+        self.assertEqual(data["model_match"], "other")
+        self.assertTrue(data["streamed"])
+        self.assertTrue(data["id_matches"])
+        self.assertFalse(data["normalized_equals_chat"])
+        self.assertTrue(data["native_equals_chat"])
+        self.assertNotIn("untrusted sample", text)
+        self.assertNotIn("gen-demo-", text)
+        self.assertEqual(len(self.client.calls), 1)
 
     def test_two_runners_cannot_both_dispatch_the_same_probe(self):
         from types import SimpleNamespace
@@ -273,6 +358,145 @@ class Sequence(unittest.TestCase):
         with ThreadPoolExecutor(6) as pool:
             self.assertEqual(sum(pool.map(attempt, range(12))), 1)
         self.assertEqual(len(self.client.calls), 1)
+
+    def test_generation_404_then_success_and_stale_balance_then_success(self):
+        generation = self.client.generation
+        snapshots = self.client.key_info
+        fresh = snapshots()
+
+        def lagging_generation(ref):
+            if poll.call_count <= 2:
+                raise p.Refused("http_status", status=404)
+            return generation(ref)
+
+        def lagging_balance():
+            return fresh if balance.call_count <= 3 else snapshots()
+
+        with (
+            patch.object(
+                self.client, "generation", side_effect=lagging_generation
+            ) as poll,
+            patch.object(
+                self.client, "key_info", side_effect=lagging_balance
+            ) as balance,
+        ):
+            event = self.go()
+        self.assertTrue(event["ok"])
+        self.assertEqual(poll.call_args_list, [call("gen-demo-1")] * 3)
+        self.assertEqual(balance.call_count, 4)
+        self.assertEqual(
+            self.sleep.call_args_list, [call(3), call(1), call(2), call(1), call(2)]
+        )
+        self.assertEqual(self.client.calls, [p.MODELS[0]])
+
+    def test_generation_wait_exhausts_without_another_post(self):
+        with (
+            patch.object(
+                self.client,
+                "generation",
+                side_effect=p.Refused("http_status", status=404),
+            ) as poll,
+            self.assertRaisesRegex(p.Refused, "^http_status$") as caught,
+        ):
+            self.go()
+        self.assertEqual(caught.exception.status, 404)
+        self.assertEqual(poll.call_args_list, [call("gen-demo-1")] * 4)
+        self.assertEqual(
+            self.sleep.call_args_list, [call(3), call(1), call(2), call(4)]
+        )
+        self.assertEqual(self.client.calls, [p.MODELS[0]])
+        self.assertFalse((self.path / "receipt-0.json").exists())
+        with self.assertRaisesRegex(p.PolicyError, "^attempt_already_exists$"):
+            self.go()
+        self.assertEqual(self.client.calls, [p.MODELS[0]])
+
+    def test_non_404_and_transport_failure_do_not_poll(self):
+        errors = (
+            p.Refused("http_status", status=403),
+            p.Refused("http_status", status=429),
+            p.Refused("http_status", status=503),
+            p.Refused("http_status"),
+            p.Refused("transport"),
+        )
+        for index, error in enumerate(errors):
+            with self.subTest(index=index):
+                self.client = Fake()
+                self.path = Path(self.tmp.name) / str(index)
+                self.path.mkdir()
+                self.sleep.reset_mock()
+                with (
+                    patch.object(self.client, "generation", side_effect=error) as poll,
+                    self.assertRaises(p.Refused) as caught,
+                ):
+                    self.go()
+                self.assertIs(caught.exception, error)
+                poll.assert_called_once_with("gen-demo-1")
+                self.sleep.assert_called_once_with(3)
+                self.assertEqual(self.client.calls, [p.MODELS[0]])
+
+    def test_balance_only_polls_original_snapshot_and_exhausts(self):
+        fresh = self.client.key_info()
+        with (
+            patch.object(self.client, "key_info", return_value=fresh) as balance,
+            self.assertRaisesRegex(p.PolicyError, "^unreconciled_cost$"),
+        ):
+            self.go()
+        self.assertEqual(balance.call_count, 5)
+        self.assertEqual(
+            self.sleep.call_args_list, [call(3), call(1), call(2), call(4)]
+        )
+        self.assertFalse((self.path / "receipt-0.json").exists())
+        self.assertEqual(self.client.calls, [p.MODELS[0]])
+
+    def test_balance_unexpected_usage_does_not_poll(self):
+        self.client.mode = "drift"
+        read = self.client.key_info
+        with (
+            patch.object(self.client, "key_info", side_effect=read) as balance,
+            self.assertRaisesRegex(p.PolicyError, "^unreconciled_cost$"),
+        ):
+            self.go()
+        self.assertEqual(balance.call_count, 2)
+        self.sleep.assert_called_once_with(3)
+        self.assertEqual(self.client.calls, [p.MODELS[0]])
+
+    def test_balance_tail_allowance_does_not_round_reported_spend(self):
+        read = self.client.key_info
+
+        def overcharged():
+            data = read()
+            if self.client.calls:
+                data["usage"] = D("0.0000014640000000000000000000001")
+                data["limit_remaining"] = D("0.029998536")
+            return data
+
+        with (
+            patch.object(self.client, "key_info", side_effect=overcharged) as balance,
+            self.assertRaises(p.PolicyError),
+        ):
+            self.go()
+        self.assertEqual(balance.call_count, 2)
+        self.sleep.assert_called_once_with(3)
+        self.assertEqual(self.client.calls, [p.MODELS[0]])
+
+    def test_balance_only_allows_exact_or_bounded_subtraction_tail(self):
+        data = self.client.key_info()
+        used = D("0.00000179")
+        for remaining in (D("0.02999821"), D("0.029998209999999997")):
+            snapshot = dict(data, usage=used, limit_remaining=remaining)
+            with (
+                self.subTest(remaining=remaining),
+                patch.object(self.client, "key_info", return_value=snapshot),
+            ):
+                self.assertEqual(p.key_status(self.client, False), (used, remaining))
+        for remaining in (D("0.029998210000000003"), D("0.029998209999999980")):
+            snapshot = dict(data, usage=used, limit_remaining=remaining)
+            with (
+                self.subTest(remaining=remaining),
+                patch.object(self.client, "key_info", return_value=snapshot),
+                self.assertRaisesRegex(p.PolicyError, "^key_usage_drift$"),
+            ):
+                p.key_status(self.client, False)
 
     def test_failures_no_automatic_retry(self):
         for mode in (

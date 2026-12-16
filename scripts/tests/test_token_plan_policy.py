@@ -13,6 +13,7 @@ from token_plan_policy import (
     audit_reply,
     build_probe_request,
     check_key,
+    output_limit,
 )
 
 MODELS = ("deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3-flash", "minimax/minimax-m3")
@@ -158,17 +159,22 @@ class VendorPolicyTest(unittest.TestCase):
                     {
                         "model": model,
                         "messages": [{"role": "user", "content": "Reply OK."}],
-                        "max_tokens": 8,
+                        "max_tokens": 8 if model == MODELS[0] else 256,
                         "stream": False,
+                        "reasoning": (
+                            {"enabled": False}
+                            if model == MODELS[0]
+                            else {"effort": "low", "exclude": True}
+                        ),
                         "provider": {
                             "only": [SLUG],
                             "order": [SLUG],
                             "allow_fallbacks": False,
                             "require_parameters": True,
                             "max_price": {
-                                "request": 0,
-                                "prompt": Decimal("0.12"),
-                                "completion": Decimal("1.5"),
+                                "request": "0",
+                                "prompt": "0.12",
+                                "completion": "1.5",
                             },
                         },
                     },
@@ -180,6 +186,7 @@ class VendorPolicyTest(unittest.TestCase):
                     ),
                     True,
                 )
+                self.assertEqual(output_limit(model), 8 if model == MODELS[0] else 256)
 
     def test_body_refuses_aliases_slugs_with_wildcards_and_bad_ceiling(self):
         for model in ("openrouter/auto", MODEL + ":free", None, []):
@@ -226,7 +233,7 @@ class VendorPolicyTest(unittest.TestCase):
                 dict(CEILING, prompt=value),
             )
 
-    def test_ceiling_rounding_can_only_tighten(self):
+    def test_ceiling_strings_preserve_decimal_value(self):
         for rate in (
             "0",
             "0.2999999999999999999",
@@ -241,9 +248,8 @@ class VendorPolicyTest(unittest.TestCase):
                     parse_float=Decimal,
                 )
                 actual = request["provider"]["max_price"]["prompt"]
-                self.assertLessEqual(actual, Decimal(rate))
-                if Decimal(rate):
-                    self.assertGreater(actual, 0)
+                self.assertIs(type(actual), str)
+                self.assertEqual(Decimal(actual), Decimal(rate))
 
     def test_reply_emits_exactly_sanitized_fields(self):
         self.chat["choices"][0]["message"]["content"] = "synthetic text to discard"
@@ -350,6 +356,40 @@ class VendorPolicyTest(unittest.TestCase):
         )
         self.assertEqual(audit_reply(MODEL, capped)["completion_tokens"], 8)
 
+    def test_reply_and_receipt_output_limits_are_per_model(self):
+        for model in MODELS[1:]:
+            with self.subTest(model=model):
+                usage = dict(
+                    self.chat["usage"], completion_tokens=256, total_tokens=268
+                )
+                raw = dict(self.chat, model=model, usage=usage)
+                self.assertEqual(audit_reply(model, raw)["completion_tokens"], 256)
+                too_large = dict(
+                    raw, usage=dict(usage, completion_tokens=257, total_tokens=269)
+                )
+                self.assert_rejected("reply_usage", audit_reply, model, too_large)
+
+                receipt = audit_reply(model, dict(self.chat, model=model))
+                large_receipt = audit_reply(model, raw)
+                large_generation = dict(
+                    self.generation,
+                    model=model,
+                    tokens_completion=256,
+                    native_tokens_completion=256,
+                )
+                self.assertIs(
+                    audit_generation(model, large_generation, large_receipt), True
+                )
+                receipt["completion_tokens"] = 257
+                receipt["total_tokens"] = receipt["prompt_tokens"] + 257
+                self.assert_rejected(
+                    "receipt_usage",
+                    audit_generation,
+                    model,
+                    dict(self.generation, model=model),
+                    receipt,
+                )
+
     def test_reply_rejects_invalid_costs(self):
         for cost in (
             True,
@@ -381,9 +421,12 @@ class VendorPolicyTest(unittest.TestCase):
             ("is_byok", None, "generation_byok"),
             ("is_byok", True, "generation_byok"),
             ("provider_responses", [{}, {}], "generation_attempts"),
-            ("tokens_prompt", 13, "generation_usage"),
+            ("tokens_prompt", False, "generation_usage"),
+            ("tokens_prompt", "12", "generation_usage"),
             ("tokens_completion", 9, "generation_usage"),
             ("native_tokens_completion", 9, "generation_usage"),
+            ("native_tokens_prompt", False, "generation_usage"),
+            ("native_tokens_completion", "2", "generation_usage"),
             ("native_tokens_cached", 1, "generation_cache"),
             ("native_tokens_cached", None, "generation_cache"),
             ("total_cost", "0.000013", "generation_cost"),
@@ -393,6 +436,21 @@ class VendorPolicyTest(unittest.TestCase):
             with self.subTest(field=field, value=value):
                 data = dict(self.generation, **{field: value})
                 self.assert_rejected(code, audit_generation, MODEL, data, receipt)
+        self.assertIs(
+            audit_generation(
+                MODEL,
+                dict(self.generation, tokens_prompt=13, tokens_completion=3),
+                receipt,
+            ),
+            True,
+        )
+        self.assert_rejected(
+            "generation_usage",
+            audit_generation,
+            MODEL,
+            dict(self.generation, native_tokens_prompt=13),
+            receipt,
+        )
         self.assert_rejected(
             "generation_model", audit_generation, MODEL, self.fixture["error"], receipt
         )
@@ -454,6 +512,57 @@ class VendorPolicyTest(unittest.TestCase):
                 )
         self.generation["total_cost"] = "0.0000120"
         self.assertIs(audit_generation(MODEL, self.generation, receipt), True)
+
+    def test_canonical_generation_model_requires_matching_single_attempt(self):
+        receipt = audit_reply(MODEL, self.chat)
+        canonical = {
+            "status": 200,
+            "is_byok": False,
+            "endpoint_id": "fixture-endpoint",
+            "routed_service_tier": None,
+            "model_permaslug": "deepseek/deepseek-v4.1-flash-20260910",
+            "provider_name": self.generation["provider_name"],
+            "error": None,
+        }
+        data = dict(
+            self.generation,
+            model="deepseek/deepseek-v4.1-flash-20260910",
+            provider_responses=[canonical],
+        )
+        self.assertIs(audit_generation(MODEL, data, receipt), True)
+        self.assert_rejected(
+            "generation_attempts",
+            audit_generation,
+            MODEL,
+            dict(data, provider_responses=None),
+            receipt,
+        )
+        for attempt in (
+            dict(canonical, model_permaslug="wrong/model"),
+            dict(canonical, status=500),
+            dict(canonical, is_byok=True),
+        ):
+            self.assert_rejected(
+                "generation_attempts",
+                audit_generation,
+                MODEL,
+                dict(data, provider_responses=[attempt]),
+                receipt,
+            )
+        self.assert_rejected(
+            "generation_attempts",
+            audit_generation,
+            MODEL,
+            dict(data, provider_responses=[canonical, canonical]),
+            receipt,
+        )
+        # A canonical slug is allowed only for generation; chat remains strict.
+        self.assert_rejected(
+            "reply_model",
+            audit_reply,
+            MODEL,
+            dict(self.chat, model="deepseek/deepseek-v4.1-flash-20260910"),
+        )
 
 
 if __name__ == "__main__":

@@ -25,6 +25,14 @@ class TestTokenPlanReview(unittest.TestCase):
         self.plan = self.inputs["example-plan"]
         self.relay = self.inputs["example-relay"]
         self.evidence = self.inputs["example-evidence"]
+        self.settled_row = self.plan["rows"][2]
+        receipt = self.settled_row["provider_request_digest"]
+        self.settled_debit = next(
+            row
+            for row in self.relay["rows"]
+            if row["provider_request_digest"] == receipt
+        )
+        self.settled_evidence = self.evidence["cases"][2]
 
     def run_cli(self, *, raw=None, args=ARGS):
         def open_input(path, mode):
@@ -74,20 +82,11 @@ class TestTokenPlanReview(unittest.TestCase):
                 None,
             ],
         )
-        for row, ceiling, floor in [
-            (report["rows"][2], 241, 240),
-            (report["rows"][3], 397, 396),
-        ]:
-            self.assertEqual(
-                row["rounding"],
-                {
-                    "plan_ceiling_quota": ceiling,
-                    "relay_floor_quota": floor,
-                    "remainder_millionths": 240000,
-                },
-            )
+        for row in report["rows"][2:4]:
+            self.assertIsNone(row["rounding"])
             self.assertEqual(row["decision"], "manual_review")
             self.assertIn("supplier_evidence_missing", row["gaps"])
+            self.assertIn("relay_billing_basis_unverified", row["gaps"])
         for row in self.plan["rows"]:
             self.assertNotIn(row["provider_request_digest"], run.stdout)
             self.assertNotIn(row["model"], run.stdout)
@@ -207,9 +206,174 @@ class TestTokenPlanReview(unittest.TestCase):
             [row["decision"] for row in report["rows"][:2]], ["manual_review"] * 2
         )
 
+    def settled_case(self, plan_quota, relay_quota, **cost_overrides):
+        row = dict(self.settled_row, actual_quota=plan_quota)
+        case = self.settled_evidence
+        cost = dict(
+            case["cost"],
+            relay_version="v1.0.0-rc.44",
+            relay_billing_mode="text_ratio",
+        )
+        cost.update(cost_overrides)
+        self.plan["rows"] = [row]
+        self.relay["rows"] = [dict(self.settled_debit, quota=relay_quota)]
+        self.evidence["cases"] = [
+            dict(
+                case,
+                cost=cost,
+                delivery="delivered",
+                consent="verified",
+                supplier="debit_verified",
+            )
+        ]
+
+    def test_rc44_matches_isolated_usage_and_older_minimax_rows(self):
+        for prompt, output, cached, rates, plan, relay, remainder, decision in (
+            (
+                21,
+                2,
+                0,
+                (38750, 372000, 13950),
+                2,
+                2,
+                557750,
+                "recorded_settlement_consistent",
+            ),
+            (
+                21,
+                2,
+                0,
+                (116250, 387500, 23250),
+                4,
+                3,
+                216250,
+                "candidate_accept_rounding",
+            ),
+            (
+                21,
+                2,
+                0,
+                (232500, 930000, 46500),
+                7,
+                7,
+                742500,
+                "recorded_settlement_consistent",
+            ),
+            (
+                2000,
+                8,
+                1000,
+                (195000, 780000, 39000),
+                241,
+                240,
+                240000,
+                "candidate_accept_rounding",
+            ),
+            (
+                2000,
+                8,
+                0,
+                (195000, 780000, 39000),
+                397,
+                396,
+                240000,
+                "candidate_accept_rounding",
+            ),
+        ):
+            with self.subTest(prompt=prompt, cached=cached, rates=rates):
+                input_rate, output_rate, cache_rate = rates
+                self.settled_case(
+                    plan,
+                    relay,
+                    prompt=prompt,
+                    output=output,
+                    cached=cached,
+                    input_rate=input_rate,
+                    output_rate=output_rate,
+                    cache_rate=cache_rate,
+                )
+                code, report, _ = self.run_cli()
+                row = report["rows"][0]
+                self.assertEqual(row["decision"], decision)
+                self.assertEqual(code, int(plan != relay))
+                self.assertEqual(
+                    row["rounding"],
+                    {
+                        "plan_ceiling_quota": plan,
+                        "relay_expected_quota": relay,
+                        "remainder_millionths": remainder,
+                    },
+                )
+                self.assertTrue(report["advisory_only"])
+                self.assertFalse(report["changes_made"])
+
+    def test_rc44_half_unit_and_minimum_boundaries(self):
+        for rate, plan, relay, decision in (
+            (1499999, 2, 1, "candidate_accept_rounding"),
+            (1500000, 2, 2, "recorded_settlement_consistent"),
+            (1500001, 2, 2, "recorded_settlement_consistent"),
+            (2000000, 2, 2, "recorded_settlement_consistent"),
+            (1, 1, 1, "recorded_settlement_consistent"),
+        ):
+            with self.subTest(rate=rate):
+                self.settled_case(
+                    plan, relay, prompt=1, output=0, cached=0, input_rate=rate
+                )
+                _, report, _ = self.run_cli()
+                self.assertEqual(report["rows"][0]["decision"], decision)
+        self.settled_case(0, 1, prompt=1, output=0, cached=1, cache_rate=0)
+        _, report, _ = self.run_cli()
+        self.assertEqual(report["rows"][0]["decision"], "candidate_accept_rounding")
+        self.evidence["cases"][0]["cost"].update(prompt=0, cached=0)
+        code, report, _ = self.run_cli()
+        self.assertEqual((code, report["reason"]), (2, "invalid_cost_values"))
+
+    def test_rc44_requires_verified_version_mode_and_matching_amounts(self):
+        self.settled_case(
+            2, 1, prompt=21, output=2, cached=0, input_rate=38750, output_rate=372000
+        )
+        _, report, _ = self.run_cli()
+        self.assertEqual(report["rows"][0]["decision"], "manual_review")
+        self.assertIn("cost_not_explained_by_rounding", report["rows"][0]["gaps"])
+        self.relay["rows"][0]["quota"] = 2
+        case = self.evidence["cases"][0]
+        for key, value in (
+            ("relay_version", "v1.0.0-rc.45"),
+            ("relay_billing_mode", "tiered"),
+            ("relay_billing_mode", None),
+            ("basis_verified", False),
+        ):
+            with self.subTest(key=key, value=value):
+                original = case["cost"][key]
+                case["cost"][key] = value
+                code, report, stdout = self.run_cli()
+                self.assertEqual(code, 1)
+                self.assertEqual(report["rows"][0]["decision"], "manual_review")
+                self.assertIsNone(report["rows"][0]["rounding"])
+                self.assertNotIn("v1.0.0-rc.45", stdout)
+                case["cost"][key] = original
+
+    def test_rc44_saturation_requires_manual_review(self):
+        self.settled_case(
+            2**31,
+            2**31 - 1,
+            prompt=1,
+            output=0,
+            cached=0,
+            input_rate=2**31 * 1000000,
+        )
+        self.plan["rows"][0]["max_quota"] = 2**31
+        code, report, _ = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertEqual(report["rows"][0]["decision"], "manual_review")
+        self.assertIn("relay_quota_out_of_range", report["rows"][0]["gaps"])
+
     def test_rounding_requires_consent_delivery_and_a_proven_cost_basis(self):
         case = self.evidence["cases"][2]
         case.update(delivery="delivered", consent="verified", supplier="debit_verified")
+        case["cost"].update(
+            relay_version="v1.0.0-rc.44", relay_billing_mode="text_ratio"
+        )
         _, report, _ = self.run_cli()
         self.assertEqual(report["rows"][2]["decision"], "candidate_accept_rounding")
         case["consent"] = "not_verified"

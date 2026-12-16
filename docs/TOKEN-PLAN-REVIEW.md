@@ -20,7 +20,9 @@
 - 使用同一環境、專用帳戶和結清時段的完整匯出，檢查是否還有在途、重試或延遲入帳。兩份帳本都要有相同的 `environment`、`window_digest`，以及布林值 `dedicated: true`、`complete: true`。環境只接受 `staging` 或 `production`。每個檔案最多 64 KiB，每個帳本最多 200 列。窗口摘要應在匯出端綁定環境、帳戶和時段。模型使用兩份帳本一致的 `model/<64 位小寫十六進位假名>`。收據只提供可跨表比對的 64 位小寫 SHA-256 摘要。平台缺收據填 `null`。
 - [證據範例](../scripts/tests/token_plan_fixtures/example-evidence.json) 可省略。提供時按同環境和時段下的請求摘要逐筆填寫。事件使用 `alias_rejected`、`upstream_402`、`success` 或 `unknown`。以完整有效回覆的交付證據確認 `delivered` 或 `not_delivered`。狀態碼及不完整串流不足以證明交付。會員在請求前同意適用條款與費率後，才可填 `consent: verified`，否則填 `not_verified` 或 `unknown`。
 - 帳務以供應商獨立紀錄核實執行模型、用量、快取及原幣別實扣後，才可填 `supplier: debit_verified`。有明確未執行且不收費結論時，填 `no_execution_no_charge`。只持有轉送帳本或回覆摘要時，填 `unknown`。
-- 以每百萬 token 的整數 quota 費率計算 `(prompt - cached) × input_rate + cached × cache_rate + output × output_rate`。平台逐筆向上取整。確認轉送帳本採相同的用量及費率、逐筆向下取整之後，才填 `cost.basis_verified: true`。核實無快取時填 0，缺值時將整份 `cost` 留為 `null`。一單位差距本身不能證明取整。
+- 先核實兩邊採相同的有效用量、倍率及費率，才可填 `cost.basis_verified: true`。目前只覆核 New API v1.0.0-rc.44 普通文字倍率計費，須逐筆填 `cost.relay_version: "v1.0.0-rc.44"` 和 `cost.relay_billing_mode: "text_ratio"`，並確認該筆有可計費 token、模型與群組的合成倍率非零，且無額外獨立費項。固定價、階梯價、快取寫入、工具、多模態或額外收費，均交人工核對。舊格式、缺少版本或計費路徑、或無法核實用量基礎時只列人工覆核。可將 `cost` 留為 `null`。
+- `prompt` 是已核實且大於零的總輸入 token，已包含 `cached` 所列的快取讀取 token。只有獨立證據確認沒有快取讀取時才填 `cached: 0`。`output` 是兩邊計費使用的完整輸出 token，包含已計入該總數的推理 token。欄位語義不明、快取是否已算入輸入不明、或用量缺失時，留 `cost: null`。使用已含實際生效倍率的每百萬 token 整數 quota 費率，按 `((prompt - cached) × input_rate + cached × cache_rate + output × output_rate) / 1,000,000` 逐筆重算。
+- 平台向上取整。rc.44 在上述適用範圍內四捨五入，恰好半單位向上，結果為零時補至 1 quota。遇到 relay 上限飽和或帳本數值不符，繼續人工覆核。輸出 `relay_expected_quota` 是 relay 的預期值。一單位差距本身不能證明取整，兩邊的預期整數相同時也不列為取整差異。 [rc.44 文字計費](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.44/service/text_quota.go#L316-L342) · [十進位取整](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.44/common/quota_math.go#L136-L147)
 - 維運與帳務獨立簽核，記錄證據來源、政策版本、會員通知與擬議處置。人工執行前重讀原帳本，核對請求摘要、預扣狀態與金額，確認案件未結案，再記錄操作人、時間和前後狀態。
 
 ## 從儲存庫根目錄重跑
