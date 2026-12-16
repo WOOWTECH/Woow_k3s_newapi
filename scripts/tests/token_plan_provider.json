@@ -1,0 +1,63 @@
+{
+  "key": {
+    "data": {
+      "label": "sk-or-v1-mk0...abc",
+      "limit": 0.03,
+      "limit_remaining": 0.03,
+      "limit_reset": null,
+      "usage": 0,
+      "usage_daily": 0,
+      "usage_weekly": 0,
+      "usage_monthly": 0,
+      "is_management_key": false,
+      "is_provisioning_key": false,
+      "include_byok_in_limit": false,
+      "byok_usage": 0,
+      "byok_usage_daily": 0,
+      "byok_usage_weekly": 0,
+      "byok_usage_monthly": 0
+    }
+  },
+  "chat": {
+    "id": "gen-offline-fixture-001",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "object": "chat.completion",
+    "provider": "Synthetic Fixture Provider",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "stop",
+        "message": {"role": "assistant", "content": "OK"}
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 12,
+      "completion_tokens": 2,
+      "total_tokens": 14,
+      "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 1},
+      "completion_tokens_details": {"reasoning_tokens": 1},
+      "cost": 0.000012,
+      "is_byok": false
+    }
+  },
+  "generation": {
+    "data": {
+      "id": "gen-offline-fixture-001",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "finish_reason": "stop",
+      "native_finish_reason": "stop",
+      "cancelled": false,
+      "streamed": false,
+      "is_byok": false,
+      "provider_name": "Synthetic Fixture Provider",
+      "provider_responses": null,
+      "tokens_prompt": 12,
+      "tokens_completion": 2,
+      "native_tokens_prompt": 12,
+      "native_tokens_completion": 2,
+      "native_tokens_cached": 3,
+      "total_cost": 0.000012
+    }
+  },
+  "error": {"error": {"code": 402, "message": "Synthetic upstream error detail"}}
+}
