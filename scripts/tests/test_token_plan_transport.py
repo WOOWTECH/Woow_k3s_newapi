@@ -280,6 +280,15 @@ class TransportTest(unittest.TestCase):
             self.mock_response(content)
             self.assert_refused("response_json", self.client.chat, PAYLOAD)
 
+    def test_response_depth_is_explicit_even_if_python_allows_deeper_json(self):
+        for depth in (64, 2000):
+            with self.subTest(depth=depth):
+                self.mock_response(b'{"nested":' + b"[" * depth + b"]" * depth + b"}")
+                self.assert_refused("response_json", self.client.chat, PAYLOAD)
+        valid = {"brackets": 'a"\\[[[]]' * 75}
+        self.mock_response(json.dumps(valid).encode())
+        self.assertEqual(self.client.chat(PAYLOAD), valid)
+
     def test_rejects_invalid_envelopes_and_embedded_errors(self):
         for content in (
             b"null",

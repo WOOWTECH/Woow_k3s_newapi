@@ -67,7 +67,31 @@ def _encode(payload):
     raise Refused("request_json")
 
 
+def _check_depth(raw):
+    # JSON decoders differ in recursion limits across Python releases. Count
+    # only structural ASCII outside strings before the bounded JSON decode.
+    depth = 0
+    quoted = escaped = False
+    for byte in raw:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == ord("\\"):
+                escaped = True
+            elif byte == ord('"'):
+                quoted = False
+        elif byte == ord('"'):
+            quoted = True
+        elif byte in b"{[":
+            depth += 1
+            if depth > 64:
+                raise Refused("response_json")
+        elif byte in b"}]":
+            depth -= 1
+
+
 def _decode(raw):
+    _check_depth(raw)
     try:
         result = json.loads(
             raw.decode("utf-8"),
