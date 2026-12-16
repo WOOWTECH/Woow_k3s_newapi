@@ -214,6 +214,16 @@ class PrivateChartTests(unittest.TestCase):
         locations = re.findall(r"\blocation\s+([^{}]+?)\s*\{", config)
         self.assertCountEqual(locations, [f"= {path}", "/"])
         config = " ".join(config.split())
+        self.assertEqual(
+            re.findall(
+                r"proxy_set_header\s+x-token-plan-request-id\s+([^;]+);", config, re.IGNORECASE
+            ),
+            ["$request_id"],
+        )
+        self.assertNotIn("$http_x_token_plan_request_id", config.lower())
+        self.assertEqual(
+            re.findall(r"proxy_pass_request_headers\s+([^;]+);", config), ["off"]
+        )
         for directive in (
             "listen 8443 ssl;",
             "ssl_protocols TLSv1.2 TLSv1.3;",
