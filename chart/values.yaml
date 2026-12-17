@@ -8,9 +8,10 @@
 # Public origin users and agents use. Drives SESSION_COOKIE_TRUSTED_URL.
 publicUrl: https://newapi.woowtech.io
 
-# Opt in only with deploy/token-plan-private-stg.yaml on its reserved coordinates.
+# Opt in on reserved coordinates with the matching private staging or production overlay.
 tokenPlanPrivate:
   enabled: false
+  production: false
 
 # Keep every workload off these nodes (woow-k3s: 59mqj has the tightest
 # system disk and has been the least stable node).

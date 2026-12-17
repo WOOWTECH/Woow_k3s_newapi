@@ -1,8 +1,13 @@
 new-api {{ .Chart.AppVersion }} is installing in namespace {{ .Release.Namespace }}.
 
 {{ if .Values.tokenPlanPrivate.enabled -}}
+{{ if .Values.tokenPlanPrivate.production -}}
+Private production relay. Never publish DNS, a tunnel or a public ingress.
+Pre-provision the runtime Secret and namespace Issuer token-plan-prod-private-ca.
+{{ else -}}
 Private staging only. Never publish DNS, a tunnel or a public ingress.
 Pre-provision the runtime Secret and namespace Issuer. Follow docs/TOKEN-PLAN-PRIVATE.md.
+{{ end -}}
 Provider egress and the Odoo client are not enabled by this release.
 {{ else -}}
 FIRST RUN: the setup wizard (POST /api/setup) makes whoever calls it first
