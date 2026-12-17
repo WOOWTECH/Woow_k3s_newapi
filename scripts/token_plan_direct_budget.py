@@ -240,6 +240,35 @@ class Budget:
         except (OSError, sqlite3.Error):
             raise BudgetError("budget_storage") from None
 
+    def rebind_settled_pilot(self, new_limit, posted_nano):
+        """Rebind one settled, nonempty ledger in place, preserving every request."""
+        from token_plan_direct_client import PILOT_LIMIT, TIER_LIMIT
+
+        digest, day, total = self._binding
+        _require(
+            day == total
+            and _sqlite_int(new_limit, 1)
+            and {total, new_limit} == {PILOT_LIMIT, TIER_LIMIT}
+            and _sqlite_int(posted_nano)
+            and posted_nano <= min(total, new_limit),
+            "budget_transition",
+        )
+        with self._transaction(write=True) as conn:
+            state = self._report(conn)
+            _require(
+                0 < state["requests"] == state["verified"] == state["reconciled"]
+                and state["held_nano"] == 0
+                and posted_nano == state["cost_nano"] == state["lifetime_used_nano"],
+                "budget_unsettled",
+            )
+            cursor = conn.execute(
+                "UPDATE budget SET daily_nano=?, lifetime_nano=? "
+                "WHERE singleton=1 AND key_digest=? AND daily_nano=? AND lifetime_nano=?",
+                (new_limit, new_limit, digest, day, total),
+            )
+            _require(cursor.rowcount == 1, "budget_binding")
+        return Budget(self._path, digest, new_limit, new_limit).report()
+
     def reserve(self, request_id: str, model: str, max_cost_nano: int) -> bool:
         """Persist a worst-case hold before dispatch. A request ID is single-use."""
         digest = _request_digest(request_id)

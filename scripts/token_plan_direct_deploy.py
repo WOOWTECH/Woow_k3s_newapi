@@ -77,7 +77,22 @@ def render_pilot(peer, ip, workspace, instance, *, close):
     return _render(peer, ip, workspace, instance, channel_secret=APP, close=close)
 
 
-def _render(peer, ip, workspace, instance, *, channel_secret, close):
+def render_tier_pilot(peer, ip, workspace, instance, *, close, reverse=False):
+    """Existing volume and key only. No initialization, automatic change or rollout."""
+    if type(close) is not int or not 0 < close <= 2**32 or type(reverse) is not bool:
+        raise ValueError("tier pilot parameters")
+    return _render(
+        peer,
+        ip,
+        workspace,
+        instance,
+        channel_secret=APP,
+        close=close,
+        transition="lite-pilot" if reverse else "tier-pilot",
+    )
+
+
+def _render(peer, ip, workspace, instance, *, channel_secret, close, transition=None):
     """Return ordered create-only manifests. Wait for init to succeed before serving."""
     if (
         type(channel_secret) is not str
@@ -112,7 +127,7 @@ def _render(peer, ip, workspace, instance, *, channel_secret, close):
         master = {**MASTER, "app.kubernetes.io/instance": "token-plan-relay-prod"}
         supplier = "token-plan-pair-prod-pilot"
         channel_secret = app + "-channel"
-        config.update(profile="lite-pilot", close=close)
+        config.update(profile=transition or "lite-pilot", close=close)
     serving = {**labels, "woowtech.io/serves-inference": "true"}
 
     def _item(kind, name, ns=namespace, **data):
@@ -173,6 +188,8 @@ def _render(peer, ip, workspace, instance, *, channel_secret, close):
     cm = app + "-" + _hash(json.dumps(files, sort_keys=True))[:16]
     items.append(_item("ConfigMap", cm, immutable=True, data=files))
 
+    setup = "--rebind-pilot" if transition else "--initialize"
+
     def pod(init):
         sources = [
             {
@@ -195,7 +212,7 @@ def _render(peer, ip, workspace, instance, *, channel_secret, close):
             "name": "bridge",
             "image": IMAGE,
             "imagePullPolicy": "IfNotPresent",
-            "command": COMMAND + ["--initialize" if init else "--serve"],
+            "command": COMMAND + [setup if init else "--serve"],
             "resources": {
                 "requests": {"cpu": "20m", "memory": "32Mi"},
                 "limits": {"cpu": "400m", "memory": "128Mi"},
@@ -250,7 +267,7 @@ def _render(peer, ip, workspace, instance, *, channel_secret, close):
 
     items.extend(
         [
-            _item("Pod", app + "-init", spec=pod(True)),
+            _item("Pod", app + ("-rebind" if transition else "-init"), spec=pod(True)),
             _item(
                 "Deployment",
                 app,
