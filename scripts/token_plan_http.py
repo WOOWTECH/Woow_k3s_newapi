@@ -79,13 +79,13 @@ def _remaining(deadline):
     return seconds
 
 
-def _addresses(deadline):
+def _addresses(deadline, host=_HOST):
     # libc DNS has no per-call timeout. A late answer cannot open a connection.
     result = Queue(maxsize=1)
 
     def resolve():
         try:
-            addresses = socket.getaddrinfo(_HOST, _PORT, type=socket.SOCK_STREAM)
+            addresses = socket.getaddrinfo(host, _PORT, type=socket.SOCK_STREAM)
         except OSError:
             addresses = None
         result.put(addresses)
@@ -141,16 +141,17 @@ class _HTTPResponse(HTTPResponse):
 
 class _Connection(HTTPSConnection):
     response_class = _HTTPResponse
+    destination = _HOST
 
     def __init__(self, context, deadline):
         super().__init__(
-            _HOST, port=_PORT, context=context, timeout=_remaining(deadline)
+            self.destination, port=_PORT, context=context, timeout=_remaining(deadline)
         )
         self.deadline = deadline
         self.timer = None
 
     def connect(self):
-        for family, kind, protocol, _, address in _addresses(self.deadline):
+        for family, kind, protocol, _, address in _addresses(self.deadline, self.destination):
             with closing(socket.socket(family, kind, protocol)) as raw:
                 try:
                     raw.settimeout(_remaining(self.deadline))
@@ -158,7 +159,7 @@ class _Connection(HTTPSConnection):
                 except OSError:
                     continue
                 raw.settimeout(_remaining(self.deadline))
-                self.sock = self._context.wrap_socket(raw, server_hostname=_HOST)
+                self.sock = self._context.wrap_socket(raw, server_hostname=self.destination)
             # Buffered HTTP reads can span many socket reads. Interrupt the
             # stream at the deadline even if the peer keeps sending bytes.
             self.timer = Timer(_remaining(self.deadline), _interrupt, args=(self.sock,))
