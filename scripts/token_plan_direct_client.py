@@ -1,4 +1,4 @@
-"""One-attempt LiteLLM transport for the private Token Plan staging bridge.
+"""One-attempt LiteLLM transport for the private Token Plan bridge.
 
 The caller owns the isolated network, key checks, admission and settlement.
 This client returns response evidence, not proof of a posted debit.
@@ -48,18 +48,18 @@ def _require(condition, code):
         raise AdapterError(code)
 
 
-def _nano(value):
+def _nano(value, limit=_BUDGET_NANO):
     _require(
         type(value) in (int, str, Decimal) and _AMOUNT.fullmatch(str(value)),
         "live_amount",
     )
     numerator, denominator = Decimal(value).as_integer_ratio()
     nano, fraction = divmod(numerator * 10**9, denominator)
-    _require(fraction == 0 and 0 <= nano <= _BUDGET_NANO, "live_amount")
+    _require(fraction == 0 and 0 <= nano <= limit, "live_amount")
     return nano
 
 
-def aggregate_nano(value, recorded):
+def aggregate_nano(value, recorded, *, limit=_BUDGET_NANO):
     """Check a cumulative counter, never a line price or a settlement.
 
     An async key counter can encode the binary64 sum of exact posted costs.
@@ -67,7 +67,7 @@ def aggregate_nano(value, recorded):
     not accept a tolerance, round a debit, or generalize to unknown spend.
     """
     try:
-        return _nano(value)
+        return _nano(value, limit)
     except AdapterError:
         if (
             not callable(recorded)
@@ -81,14 +81,14 @@ def aggregate_nano(value, recorded):
     encoded = 0.0
     matched = None
     for amount in recorded():
-        _require(type(amount) is int and 0 <= amount <= _BUDGET_NANO, "live_amount")
+        _require(type(amount) is int and 0 <= amount <= limit, "live_amount")
         total += amount
         encoded += amount / 1_000_000_000
         if Decimal(str(encoded)) == Decimal(value):
             matched = total
     # A delayed prefix cannot clear holds. Reconciliation separately
     # requires every receipt and the full exact sum.
-    _require(total <= _BUDGET_NANO and matched is not None, "live_amount")
+    _require(total <= limit and matched is not None, "live_amount")
     return matched
 
 
@@ -126,7 +126,12 @@ class _Connection(HTTPConnection):
 
 
 class Client:
-    """Connect only to the operator-supplied, pinned private staging Service IP."""
+    """Connect only to the operator-supplied, pinned private Service IP."""
+
+    _alias_pin = _ALIAS
+    _cap = _BUDGET_NANO
+    _lifetime = _MAX_KEY_LIFETIME
+    _valid_until = 0
 
     def __init__(self, service_ip: str, key: str, alias: str):
         try:
@@ -146,7 +151,7 @@ class Client:
             and not key.startswith(_PROVIDER_PREFIXES),
             "live_virtual_key",
         )
-        _require(type(alias) is str and alias == _ALIAS, "live_alias")
+        _require(type(alias) is str and alias == self._alias_pin, "live_alias")
         self._ip = service_ip
         self._key = key
         self._alias = alias
@@ -252,7 +257,7 @@ class Client:
                 or type(info["num_retries"]) is int
                 and info["num_retries"] == 0
             )
-            and _nano(info.get("max_budget")) == _BUDGET_NANO,
+            and _nano(info.get("max_budget"), self._cap) == self._cap,
             "live_key_scope",
         )
         expires = info.get("expires")
@@ -262,8 +267,12 @@ class Client:
             remaining = (expiration - datetime.now(timezone.utc)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             raise AdapterError("live_key_expiry") from None
-        _require(60 < remaining <= _MAX_KEY_LIFETIME, "live_key_expiry")
-        return aggregate_nano(info.get("spend"), recorded)
+        _require(
+            60 < remaining <= self._lifetime
+            and expiration.timestamp() >= self._valid_until,
+            "live_key_expiry",
+        )
+        return aggregate_nano(info.get("spend"), recorded, limit=self._cap)
 
     def complete(self, prepared: PreparedRequest) -> tuple[dict, ResponseEvidence]:
         _require(type(prepared) is PreparedRequest, "prepared_request")
@@ -288,3 +297,20 @@ class Client:
             fallbacks=0,
         )
         return reply, evidence
+
+
+PILOT_ALIAS = "woow-token-plan-native-prod-lite-1217"
+PILOT_LIMIT = 15_000_000_000
+
+
+class PilotClient(Client):
+    """Two Lite memberships. Pin expiry through checkout + 30 days and a recovery buffer."""
+
+    _alias_pin = PILOT_ALIAS
+    _cap = PILOT_LIMIT
+    _lifetime = 35 * 86400
+
+    def __init__(self, service_ip, key, close):
+        _require(type(close) is int and 0 < close <= 2**32, "live_window")
+        super().__init__(service_ip, key, PILOT_ALIAS)
+        self._valid_until = close + 31 * 86400

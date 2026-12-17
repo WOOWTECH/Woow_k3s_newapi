@@ -1,4 +1,4 @@
-"""Render a staging-only private deployment. Contains no credentials or cluster client."""
+"""Render an isolated deployment or a stopped private pilot. Contains no credentials or cluster client."""
 
 import json
 from hashlib import sha256
@@ -41,14 +41,14 @@ def _hash(value):
     return sha256(value.encode("ascii")).hexdigest()
 
 
-def _item(kind, name, namespace=NS, **data):
+def _resource(kind, name, namespace, labels, **data):
     version = {"NetworkPolicy": "networking.k8s.io/v1", "Deployment": "apps/v1"}.get(
         kind, "v1"
     )
     return dict(
         apiVersion=version,
         kind=kind,
-        metadata={"name": name, "namespace": namespace, "labels": LABELS.copy()},
+        metadata={"name": name, "namespace": namespace, "labels": labels.copy()},
         **data,
     )
 
@@ -65,6 +65,19 @@ def _via(direction, port, peer):
 
 
 def render(peer, ip, workspace, instance, *, channel_secret=APP):
+    return _render(
+        peer, ip, workspace, instance, channel_secret=channel_secret, close=None
+    )
+
+
+def render_pilot(peer, ip, workspace, instance, *, close):
+    """Fixed production resources at zero replicas. No production write path."""
+    if type(close) is not int or not 0 < close <= 2**32:
+        raise ValueError("pilot closing time")
+    return _render(peer, ip, workspace, instance, channel_secret=APP, close=close)
+
+
+def _render(peer, ip, workspace, instance, *, channel_secret, close):
     """Return ordered create-only manifests. Wait for init to succeed before serving."""
     if (
         type(channel_secret) is not str
@@ -77,7 +90,34 @@ def render(peer, ip, workspace, instance, *, channel_secret=APP):
         or _hash(instance)
         != "2dab13f9117b0f23c7bfcc53a11b4673a28d4c036760cc35608d80560f7c5d3f"
     ):
-        raise ValueError("unapproved staging endpoint")
+        raise ValueError("unapproved private endpoint")
+
+    config = {"peer": peer, "ip": ip}
+    pilot = close is not None
+    namespace, app, labels, master, supplier, claim = (
+        NS,
+        APP,
+        LABELS,
+        MASTER,
+        SUPPLIER,
+        APP + "-member",
+    )
+    if pilot:
+        namespace = "new-api-token-plan-prod"
+        app = claim = "token-plan-direct-pilot"
+        labels = {
+            "woowtech.io/plan-release": "tp-prod-1217-v1",
+            "woowtech.io/private-inference": app,
+        }
+        master = {**MASTER, "app.kubernetes.io/instance": "token-plan-relay-prod"}
+        supplier = "token-plan-pair-prod-pilot"
+        channel_secret = app + "-channel"
+        config.update(profile="lite-pilot", close=close)
+    serving = {**labels, "woowtech.io/serves-inference": "true"}
+
+    def _item(kind, name, ns=namespace, **data):
+        return _resource(kind, name, ns, labels, **data)
+
     lite = {
         "app.kubernetes.io/component": "app",
         "app.kubernetes.io/instance": instance,
@@ -86,36 +126,36 @@ def render(peer, ip, workspace, instance, *, channel_secret=APP):
     items = [
         _item(
             "NetworkPolicy",
-            APP,
+            app,
             spec=dict(
-                **_peer(LABELS),
+                **_peer(labels),
                 policyTypes=["Ingress", "Egress"],
-                ingress=[_via("from", 8080, _peer(MASTER))],
+                ingress=[_via("from", 8080, _peer(master))],
                 egress=[_via("to", 4000, _peer(lite, workspace))],
             ),
         ),
         _item(
             "NetworkPolicy",
-            APP + "-relay",
+            app + "-relay",
             spec=dict(
-                **_peer(MASTER),
+                **_peer(master),
                 policyTypes=["Egress"],
-                egress=[_via("to", 8080, _peer(LABELS))],
+                egress=[_via("to", 8080, _peer(labels))],
             ),
         ),
         _item(
             "NetworkPolicy",
-            APP + "-from-stg",
+            app + ("-from-prod" if pilot else "-from-stg"),
             workspace,
             spec=dict(
                 **_peer(lite),
                 policyTypes=["Ingress"],
-                ingress=[_via("from", 4000, _peer(LABELS, NS))],
+                ingress=[_via("from", 4000, _peer(labels, namespace))],
             ),
         ),
         _item(
             "PersistentVolumeClaim",
-            APP + "-member",
+            claim,
             spec={
                 "storageClassName": "longhorn",
                 "accessModes": ["ReadWriteOnce"],
@@ -129,15 +169,15 @@ def render(peer, ip, workspace, instance, *, channel_secret=APP):
         .read_text()
         for name in MODULES
     }
-    files["config.json"] = json.dumps({"peer": peer, "ip": ip})
-    cm = APP + "-" + _hash(json.dumps(files, sort_keys=True))[:16]
+    files["config.json"] = json.dumps(config)
+    cm = app + "-" + _hash(json.dumps(files, sort_keys=True))[:16]
     items.append(_item("ConfigMap", cm, immutable=True, data=files))
 
     def pod(init):
         sources = [
             {
                 "secret": {
-                    "name": SUPPLIER,
+                    "name": supplier,
                     "items": [{"key": "api-key", "path": "api-key"}],
                 }
             }
@@ -192,7 +232,7 @@ def render(peer, ip, workspace, instance, *, channel_secret=APP):
                 },
                 {
                     "name": "ledger",
-                    "persistentVolumeClaim": {"claimName": APP + "-member"},
+                    "persistentVolumeClaim": {"claimName": claim},
                 },
             ],
         }
@@ -210,24 +250,24 @@ def render(peer, ip, workspace, instance, *, channel_secret=APP):
 
     items.extend(
         [
-            _item("Pod", APP + "-init", spec=pod(True)),
+            _item("Pod", app + "-init", spec=pod(True)),
             _item(
                 "Deployment",
-                APP,
+                app,
                 spec={
-                    "replicas": 1,
+                    "replicas": 0 if pilot else 1,
                     "strategy": {"type": "Recreate"},
                     "revisionHistoryLimit": 2,
-                    "selector": {"matchLabels": SERVING},
-                    "template": {"metadata": {"labels": SERVING}, "spec": pod(False)},
+                    "selector": {"matchLabels": serving},
+                    "template": {"metadata": {"labels": serving}, "spec": pod(False)},
                 },
             ),
             _item(
                 "Service",
-                SERVICE,
+                app,
                 spec={
                     "type": "ClusterIP",
-                    "selector": SERVING,
+                    "selector": serving,
                     "ports": [{"port": 8080, "targetPort": 8080, "protocol": "TCP"}],
                 },
             ),
