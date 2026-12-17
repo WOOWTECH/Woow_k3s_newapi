@@ -1,4 +1,4 @@
-"""Private staging runtime. Never initialize a fresh ledger during restart."""
+"""Private runtime. Never initialize a fresh ledger during restart."""
 
 import fcntl
 import json
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from token_plan_direct_audit import SpendEntry
 from token_plan_direct_budget import Budget
-from token_plan_direct_client import Client
+from token_plan_direct_client import PILOT_LIMIT, Client, PilotClient
 from token_plan_direct_contract import AdapterError
 from token_plan_direct_http import make_server
 
@@ -125,11 +125,24 @@ def _private_ledger():
             os.close(fd)
 
 
+def runtime(config, key):
+    """The profile is in the immutable release, never in a member request."""
+    if type(config) is dict and set(config) == {"ip", "peer"}:
+        return Client(config["ip"], key, ALIAS), DAILY, LIFETIME
+    if (
+        type(config) is dict
+        and set(config) == {"ip", "peer", "profile", "close"}
+        and config["profile"] == "lite-pilot"
+    ):
+        return PilotClient(config["ip"], key, config["close"]), PILOT_LIMIT, PILOT_LIMIT
+    raise AdapterError("live_profile")
+
+
 def run(mode, *, wait=False):
     os.umask(0o077)
     config = json.loads(Path("/app/config.json").read_bytes())
-    client = Client(config["ip"], (SECRETS / "api-key").read_text("ascii"), ALIAS)
-    args = (DIRECTORY / "budget.db", client.key_digest, DAILY, LIFETIME)
+    client, daily, lifetime = runtime(config, (SECRETS / "api-key").read_text("ascii"))
+    args = (DIRECTORY / "budget.db", client.key_digest, daily, lifetime)
     if mode == "--initialize":
         if wait:
             _wait_for_network(config["ip"])
