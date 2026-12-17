@@ -1,25 +1,46 @@
 {{- $enabled := .Values.tokenPlanPrivate.enabled -}}
-{{- $name := eq .Release.Name "token-plan-relay-stg" -}}
-{{- $ns := eq .Release.Namespace "new-api-token-plan-stg" -}}
+{{- $production := .Values.tokenPlanPrivate.production -}}
 {{- if not (kindIs "bool" $enabled) }}{{ fail "tokenPlanPrivate.enabled must be boolean" }}{{ end -}}
-{{- if and (or $enabled $name $ns) (not (and $enabled $name $ns)) -}}
-{{- fail "private Token Plan requires token-plan-relay-stg in new-api-token-plan-stg and explicit opt-in" -}}
+{{- if not (kindIs "bool" $production) }}{{ fail "tokenPlanPrivate.production must be boolean" }}{{ end -}}
+{{- $stgName := eq .Release.Name "token-plan-relay-stg" -}}
+{{- $stgNamespace := eq .Release.Namespace "new-api-token-plan-stg" -}}
+{{- $prodName := eq .Release.Name "token-plan-relay-prod" -}}
+{{- $prodNamespace := eq .Release.Namespace "new-api-token-plan-prod" -}}
+{{- $stg := and $enabled (not $production) $stgName $stgNamespace -}}
+{{- $prod := and $enabled $production $prodName $prodNamespace -}}
+{{- if and (or $enabled $production $stgName $stgNamespace $prodName $prodNamespace) (not (or $stg $prod)) -}}
+{{- fail "private Token Plan requires explicit opt-in and the matching reserved release and namespace" -}}
 {{- end -}}
-{{- if $enabled -}}
+{{- if or $stg $prod -}}
+{{- $environment := ternary "prod" "stg" $prod -}}
+{{- $edge := printf "%s-edge" .Release.Name -}}
+{{- if $prod -}}
+{{- if or (hasKey .Values "nameOverride") (hasKey .Values "fullnameOverride") -}}
+{{- fail "private production Token Plan forbids nameOverride and fullnameOverride" -}}
+{{- end -}}
+{{- $image := .Values.newapi.image -}}
+{{- if not (and (deepEqual $image.repository "docker.io/calciumion/new-api") (deepEqual $image.tag "v1.0.0-rc.44") (deepEqual $image.digest "sha256:67bf271602177ff31bbb4b34f20d5f33003d3108514bd23412cff66498c05a84") (deepEqual $image.pullPolicy "IfNotPresent")) -}}
+{{- fail "private production Token Plan requires the pinned relay image and pull policy" -}}
+{{- end -}}
+{{- end -}}
 {{- range $feature := list "cloudflared" "tests" "proxy" "monitoring" "retention" "encryptedBackup" -}}
-{{- if not (deepEqual false (index $.Values $feature "enabled")) }}{{ fail (printf "disable %s on private staging" $feature) }}{{ end -}}
+{{- if not (deepEqual false (index $.Values $feature "enabled")) }}{{ fail (printf "disable %s on private Token Plan" $feature) }}{{ end -}}
 {{- end -}}
 {{- if or .Values.networkPolicy.clients .Values.networkPolicy.upstreams .Values.newapi.extraEnv (ne (toString .Values.slave.replicas) "0") -}}
 {{- fail "private Token Plan forbids extra clients, upstreams, environment overrides or slaves" -}}
 {{- end -}}
-{{- $host := "token-plan-https.new-api-token-plan-stg.svc.cluster.local" -}}
+{{- $host := printf "token-plan-https.%s.svc.cluster.local" .Release.Namespace -}}
 {{- if or (ne .Values.publicUrl (printf "https://%s" $host)) (ne .Values.newapi.trustedProxies "127.0.0.1/32") -}}
 {{- fail "unexpected Token Plan origin or trusted proxy" -}}
 {{- end -}}
 {{- $safe := dict "TZ" "Asia/Taipei" "DEFAULT_LANGUAGE" "zh-TW" "TASK_PLUGIN_ENABLED" "false" "BATCH_UPDATE_ENABLED" "false" "ERROR_LOG_ENABLED" "false" "GENERATE_DEFAULT_TOKEN" "false" "STREAMING_TIMEOUT" "300" "REDIS_POOL_SIZE" "50" "SQL_MAX_OPEN_CONNS" "40" "SQL_MAX_IDLE_CONNS" "10" -}}
 {{- if not (deepEqual $safe .Values.newapi.env) }}{{ fail "unexpected private relay environment" }}{{ end -}}
-{{- if or (not .Values.backup.enabled) .Values.backup.suspend }}{{ fail "private staging requires its own scheduled backup" }}{{ end -}}
+{{- if or (not .Values.backup.enabled) .Values.backup.suspend }}{{ fail "private Token Plan requires its own scheduled backup" }}{{ end -}}
 {{- $cfg := .Files.Get "files/token-plan-nginx.conf" | required "private edge config missing" -}}
+{{- if $prod -}}
+{{- $upstream := printf "%s.%s.svc.cluster.local" .Release.Name .Release.Namespace -}}
+{{- $cfg = $cfg | replace "token-plan-https.new-api-token-plan-stg.svc.cluster.local" $host | replace "token-plan-relay-stg.new-api-token-plan-stg.svc.cluster.local" $upstream -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -37,7 +58,7 @@ spec:
   dnsNames: [{{ $host | quote }}]
   issuerRef:
     kind: Issuer
-    name: token-plan-stg-private-ca
+    name: token-plan-{{ $environment }}-private-ca
     group: cert-manager.io
   privateKey:
     rotationPolicy: Always
@@ -51,7 +72,7 @@ spec:
   selector:
     matchLabels: &edge
       app.kubernetes.io/name: token-plan-https
-      app.kubernetes.io/instance: token-plan-relay-stg-edge
+      app.kubernetes.io/instance: {{ $edge }}
   template:
     metadata:
       labels: *edge
@@ -100,7 +121,7 @@ spec:
   type: ClusterIP
   selector:
     app.kubernetes.io/name: token-plan-https
-    app.kubernetes.io/instance: token-plan-relay-stg-edge
+    app.kubernetes.io/instance: {{ $edge }}
   ports:
     - {name: https, port: 443, targetPort: https}
 ---
@@ -112,16 +133,16 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: token-plan-https
-      app.kubernetes.io/instance: token-plan-relay-stg-edge
+      app.kubernetes.io/instance: {{ $edge }}
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: paas-stg-system
+              kubernetes.io/metadata.name: {{ ternary "paas-system" "paas-stg-system" $prod }}
           podSelector:
             matchLabels:
-              app.kubernetes.io/instance: paas-odoo-platform-stg
+              app.kubernetes.io/instance: {{ ternary "paas-odoo-platform" "paas-odoo-platform-stg" $prod }}
               app.kubernetes.io/component: server
       ports: [{protocol: TCP, port: 8443}]
   egress:
@@ -129,7 +150,7 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: newapi
-              app.kubernetes.io/instance: token-plan-relay-stg
+              app.kubernetes.io/instance: {{ .Release.Name }}
               newapi.woowtech.io/serves-relay: "true"
       ports: [{protocol: TCP, port: 3000}]
     - to:

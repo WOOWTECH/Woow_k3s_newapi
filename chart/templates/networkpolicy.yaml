@@ -61,7 +61,7 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: token-plan-https
-              app.kubernetes.io/instance: token-plan-relay-stg-edge
+              app.kubernetes.io/instance: {{ .Release.Name }}-edge
         {{- else }}
         - podSelector:
             matchLabels:
