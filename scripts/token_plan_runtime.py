@@ -20,6 +20,7 @@ private listener using a separate channel token. Put the #55 scripts beside
 this module or on PYTHONPATH.
 """
 
+import os
 import re
 import socket
 import sqlite3
@@ -55,9 +56,16 @@ def credential_binding(openrouter_key):
 class _ExistingAdmission(admission.Admission):
     """Run #55 admission against an existing schema opened without CREATE."""
 
-    def __init__(self, path):
-        path = Path(path).resolve(strict=True)
-        if not path.is_file():
+    def __init__(self, path, *, provisioning=False):
+        requested = Path(path)
+        path = requested.resolve(strict=True)
+        if (
+            requested.is_symlink()
+            or not path.is_file()
+            or path.stat().st_nlink != 1
+            or (provisioning and path.name != ".initializing")
+            or (not provisioning and os.path.lexists(path.parent / ".initializing"))
+        ):
             raise GatewayRuntimeError("ledger_unavailable")
         self._uri = path.as_uri() + "?mode=rw"
         super().__init__(path)
