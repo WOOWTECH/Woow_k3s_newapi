@@ -1,0 +1,171 @@
+"""Private staging runtime. Never initialize a fresh ledger during restart."""
+
+import fcntl
+import json
+import os
+import re
+import socket
+import stat
+import sys
+import time
+from decimal import Decimal
+from pathlib import Path
+
+from token_plan_direct_audit import SpendEntry
+from token_plan_direct_budget import Budget
+from token_plan_direct_client import Client
+from token_plan_direct_contract import AdapterError
+from token_plan_direct_http import make_server
+
+DAILY = 100_000_000
+LIFETIME = 100_000_000
+DIRECTORY = Path("/data/ledger")
+SECRETS = Path("/run/auth")
+ALIAS = "woow-token-plan-pair-member-1217"
+
+
+def _failure(exc):
+    code = str(exc) if isinstance(exc, AdapterError) else ""
+    if code in {
+        "usage",
+        "response_metadata",
+        "response_shape",
+        "response_choice",
+        "response_identity",
+        "response_text",
+        "response_message",
+        "cost",
+        "direct_charge",
+        "direct_amount",
+        "direct_model",
+        "direct_deployment",
+        "direct_cache",
+        "direct_headers",
+        "direct_counts",
+    }:
+        return code
+    return (
+        code
+        if re.fullmatch(r"(?:live|lite|pilot|supplier)_[a-z_]{1,45}", code)
+        else "unavailable"
+    )
+
+
+def dispatcher(client, budget):
+    def send(request_id, prepared):
+        try:
+            # An async spend log may lag the most recent verified response.
+            # Reject an unexpected external debit or any unrecovered hold.
+            state = budget.report()
+            used = client.check_key(budget.ordered_costs)
+            if (
+                state["pending"]
+                or used > state["cost_nano"]
+                or not budget.reserve(
+                    request_id, prepared.model, prepared.max_cost_nano
+                )
+            ):
+                raise AdapterError("live_frozen")
+            reply, receipt = client.complete(prepared)
+            budget.record(request_id, receipt)
+            return reply
+        except Exception as exc:  # noqa: BLE001  Sanitize the process boundary.
+            print(_failure(exc), file=sys.stderr, flush=True)
+            raise AdapterError("live_rejected") from None
+
+    return send
+
+
+def _snapshot(raw):
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError
+        return dict(pairs)
+
+    if len(raw) > 1_048_576:
+        raise ValueError
+    value = json.loads(raw, object_pairs_hook=unique, parse_float=Decimal)
+    if type(value) is not dict or set(value) != {"rows", "after_nano"}:
+        raise ValueError
+    return value
+
+
+def _wait_for_network(ip):
+    # CNI policy can converge later than container startup. No HTTP request,
+    # credential, or prompt is sent by this readiness check.
+    for delay in (0, 2, 4, 8, 16):
+        time.sleep(delay)
+        try:
+            with socket.create_connection((ip, 4000), timeout=2):
+                return
+        except OSError:
+            continue
+    raise AdapterError("live_connect")
+
+
+def _private_ledger():
+    # A fresh fsGroup mount can add group bits. Tighten only the current
+    # user's own private directory and single-link database before opening.
+    for path, folder in ((DIRECTORY, True), (DIRECTORY / "budget.db", False)):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path, flags | (os.O_DIRECTORY if folder else 0))
+        try:
+            info = os.fstat(fd)
+            if (
+                info.st_uid != os.geteuid()
+                or info.st_mode & 0o007
+                or (
+                    not folder
+                    and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)
+                )
+            ):
+                raise AdapterError("live_ledger_owner")
+            os.fchmod(fd, 0o700 if folder else 0o600)
+        finally:
+            os.close(fd)
+
+
+def run(mode, *, wait=False):
+    os.umask(0o077)
+    config = json.loads(Path("/app/config.json").read_bytes())
+    client = Client(config["ip"], (SECRETS / "api-key").read_text("ascii"), ALIAS)
+    args = (DIRECTORY / "budget.db", client.key_digest, DAILY, LIFETIME)
+    if mode == "--initialize":
+        if wait:
+            _wait_for_network(config["ip"])
+        if client.check_key() != 0:
+            raise AdapterError("live_nonzero")
+        DIRECTORY.mkdir(mode=0o700)
+        return Budget.create(*args).report()
+    if mode == "--serve":
+        _private_ledger()
+    budget = Budget(*args)
+    if mode == "--report":
+        return budget.report()
+    if mode == "--reconcile":
+        snapshot = _snapshot(sys.stdin.buffer.read(1_048_577))
+        if client.check_key(budget.ordered_costs) != snapshot["after_nano"]:
+            raise AdapterError("live_balance")
+        entries = [SpendEntry(**row) for row in snapshot["rows"]]
+        return budget.reconcile(entries, str(Decimal(snapshot["after_nano"]) / 10**9))
+    if mode != "--serve":
+        raise ValueError
+    with (DIRECTORY / "writer.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with make_server(
+            config["peer"],
+            (SECRETS / "bearer").read_text("ascii"),
+            dispatcher(client, budget),
+        ) as server:
+            server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        (command,) = sys.argv[1:]
+        result = run(command, wait=True)
+        if result is not None:
+            print(json.dumps(result, sort_keys=True))
+    except Exception as exc:  # noqa: BLE001  Sanitize the process boundary.
+        print(_failure(exc), file=sys.stderr)
+        sys.exit(1)

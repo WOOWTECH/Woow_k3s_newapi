@@ -1,0 +1,361 @@
+"""Durable budget for one exclusive LiteLLM virtual key.
+
+The operator supplies the key digest and verifies a zero starting balance
+before creating the ledger in its private directory. Keep one ledger for
+that key. Reconciliation requires a complete spend projection filtered to
+the same key. This module stores evidence digests and accounting fields.
+"""
+
+import os
+import re
+import sqlite3
+import stat
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+
+from token_plan_direct_audit import ResponseEvidence, SpendEntry, reconcile_native_spend
+
+_MODELS = frozenset(("woowtech-ai-claude-opus-5-5", "woowtech-ai-claude-sonnet-5-5"))
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_MAX_INTEGER = 2**63 - 1
+_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE budget (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    key_digest TEXT NOT NULL,
+    daily_nano INTEGER NOT NULL CHECK (daily_nano > 0),
+    lifetime_nano INTEGER NOT NULL CHECK (lifetime_nano >= daily_nano)
+);
+
+CREATE TABLE requests (
+    sequence INTEGER PRIMARY KEY,
+    request_digest TEXT NOT NULL UNIQUE,
+    model TEXT NOT NULL,
+    utc_day TEXT NOT NULL,
+    reserve_nano INTEGER NOT NULL CHECK (reserve_nano > 0),
+    response_digest TEXT UNIQUE,
+    provider TEXT,
+    deployment_digest TEXT,
+    input_tokens INTEGER CHECK (input_tokens >= 0),
+    output_tokens INTEGER CHECK (output_tokens >= 0),
+    cost_nano INTEGER CHECK (cost_nano BETWEEN 0 AND reserve_nano),
+    cache_hit INTEGER CHECK (cache_hit = 0),
+    reconciled INTEGER NOT NULL DEFAULT 0 CHECK (reconciled IN (0, 1)),
+    CHECK (
+        (response_digest IS NULL AND provider IS NULL AND deployment_digest IS NULL
+         AND input_tokens IS NULL AND output_tokens IS NULL AND cost_nano IS NULL
+         AND cache_hit IS NULL AND reconciled = 0)
+        OR
+        (response_digest IS NOT NULL AND provider IS NOT NULL
+         AND deployment_digest IS NOT NULL AND input_tokens IS NOT NULL
+         AND output_tokens IS NOT NULL AND cost_nano IS NOT NULL)
+    )
+);
+
+CREATE UNIQUE INDEX one_pending ON requests ((1)) WHERE response_digest IS NULL;
+"""
+
+_TOTALS = """
+SELECT count(*) AS requests, count(response_digest) AS verified,
+       coalesce(sum(reconciled), 0) AS reconciled,
+       coalesce(sum(cost_nano), 0) AS cost_nano,
+       coalesce(sum(CASE WHEN reconciled = 0 THEN reserve_nano ELSE 0 END), 0)
+           AS held_nano,
+       coalesce(sum(CASE WHEN reconciled = 0 THEN reserve_nano ELSE cost_nano END), 0)
+           AS lifetime_used_nano,
+       coalesce(sum(CASE WHEN reconciled = 0 THEN reserve_nano
+                         WHEN utc_day = ? THEN cost_nano ELSE 0 END), 0)
+           AS daily_used_nano,
+       max(utc_day) AS latest_day
+FROM requests
+"""
+
+
+class BudgetError(ValueError):
+    """Invalid input or accounting state, with an identifier-free error code."""
+
+
+def _require(condition, code):
+    if not condition:
+        raise BudgetError(code)
+
+
+def _is_digest(value):
+    return type(value) is str and _DIGEST.fullmatch(value) is not None
+
+
+def _sqlite_int(value, minimum=0):
+    return type(value) is int and minimum <= value <= _MAX_INTEGER
+
+
+def _binding(key_digest, daily_nano, lifetime_nano):
+    _require(_is_digest(key_digest), "budget_key")
+    _require(
+        _sqlite_int(daily_nano, 1)
+        and _sqlite_int(lifetime_nano, 1)
+        and daily_nano <= lifetime_nano,
+        "budget_limits",
+    )
+    return key_digest, daily_nano, lifetime_nano
+
+
+def _request_digest(request_id):
+    _require(type(request_id) is str and bool(request_id), "budget_request")
+    try:
+        encoded = request_id.encode("utf-8")
+    except UnicodeEncodeError:
+        raise BudgetError("budget_request") from None
+    return sha256(encoded).hexdigest()
+
+
+def _utc_day():
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _file_identity(path):
+    info = path.lstat()
+    _require(
+        stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077 and info.st_nlink == 1,
+        "budget_private_file",
+    )
+    return info.st_dev, info.st_ino
+
+
+def _connect(path):
+    conn = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=10)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA synchronous = EXTRA")
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _model_allowed(model):
+    return type(model) is str and model in _MODELS
+
+
+def _validate_response(response):
+    _require(type(response) is ResponseEvidence, "budget_response")
+    _require(_model_allowed(response.model), "budget_model")
+    _require(
+        _is_digest(response.request_id_sha256)
+        and _is_digest(response.deployment_id_sha256)
+        and type(response.provider) is str
+        and bool(response.provider)
+        and response.provider.isprintable()
+        and response.provider == response.provider.strip()
+        and "openrouter" not in response.provider.casefold().split("/"),
+        "budget_response_route",
+    )
+    _require(
+        _sqlite_int(response.input_tokens) and _sqlite_int(response.output_tokens),
+        "budget_usage",
+    )
+    _require(
+        _sqlite_int(response.cost_nano)
+        and type(response.non_billed) is bool
+        and response.non_billed == (response.cost_nano == 0),
+        "budget_cost",
+    )
+    _require(
+        response.full_json is True
+        and response.stream is False
+        and type(response.retries) is int
+        and response.retries == 0
+        and type(response.fallbacks) is int
+        and response.fallbacks == 0
+        and (response.cache_hit is None or response.cache_hit is False),
+        "budget_transport",
+    )
+
+
+def _evidence(row):
+    return ResponseEvidence(
+        request_id_sha256=row["response_digest"],
+        model=row["model"],
+        provider=row["provider"],
+        deployment_id_sha256=row["deployment_digest"],
+        input_tokens=row["input_tokens"],
+        output_tokens=row["output_tokens"],
+        cost_nano=row["cost_nano"],
+        non_billed=row["cost_nano"] == 0,
+        full_json=True,
+        stream=False,
+        retries=0,
+        fallbacks=0,
+        cache_hit=None if row["cache_hit"] is None else False,
+    )
+
+
+class Budget:
+    """A SQLite ledger with serialized writes across instances and processes."""
+
+    def __init__(self, path, key_digest: str, daily_nano: int, lifetime_nano: int):
+        self._binding = _binding(key_digest, daily_nano, lifetime_nano)
+        self._path = Path(path).absolute()
+        self._identity = _file_identity(self._path)
+        with self._transaction() as conn:
+            conn.execute("SELECT response_digest FROM requests LIMIT 0")
+
+    @classmethod
+    def create(cls, path, key_digest: str, daily_nano: int, lifetime_nano: int):
+        """Create a new ledger exclusively after verifying the key's zero balance."""
+        binding = _binding(key_digest, daily_nano, lifetime_nano)
+        path = Path(path).absolute()
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        # Leave the file in place if initialization is interrupted. An
+        # incomplete ledger must not be mistaken for a new zero balance.
+        with closing(_connect(path)) as conn, conn:
+            conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
+            conn.execute("INSERT INTO budget VALUES (1, ?, ?, ?)", binding)
+            conn.execute(f"PRAGMA user_version = {_VERSION}")
+        return cls(path, key_digest, daily_nano, lifetime_nano)
+
+    @contextmanager
+    def _transaction(self, *, write=False):
+        try:
+            _require(
+                _file_identity(self._path) == self._identity, "budget_file_changed"
+            )
+            with closing(_connect(self._path)) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                _require(
+                    conn.execute("PRAGMA user_version").fetchone()[0] == _VERSION,
+                    "budget_schema",
+                )
+                row = conn.execute(
+                    "SELECT key_digest, daily_nano, lifetime_nano "
+                    "FROM budget WHERE singleton = 1"
+                ).fetchone()
+                _require(
+                    row is not None and tuple(row) == self._binding, "budget_binding"
+                )
+                yield conn
+        except (OSError, sqlite3.Error):
+            raise BudgetError("budget_storage") from None
+
+    def reserve(self, request_id: str, model: str, max_cost_nano: int) -> bool:
+        """Persist a worst-case hold before dispatch. A request ID is single-use."""
+        digest = _request_digest(request_id)
+        _require(_model_allowed(model), "budget_model")
+        _require(_sqlite_int(max_cost_nano, 1), "budget_hold")
+        _, daily_nano, lifetime_nano = self._binding
+        with self._transaction(write=True) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM requests WHERE request_digest = ?", (digest,)
+            ).fetchone()
+            _require(row is None, "budget_duplicate_request")
+            pending = conn.execute(
+                "SELECT 1 FROM requests WHERE response_digest IS NULL"
+            ).fetchone()
+            _require(pending is None, "budget_pending")
+            today = _utc_day()
+            totals = conn.execute(_TOTALS, (today,)).fetchone()
+            _require(
+                totals["latest_day"] is None or today >= totals["latest_day"],
+                "budget_clock",
+            )
+            _require(
+                totals["daily_used_nano"] + max_cost_nano <= daily_nano, "budget_daily"
+            )
+            _require(
+                totals["lifetime_used_nano"] + max_cost_nano <= lifetime_nano,
+                "budget_lifetime",
+            )
+            conn.execute(
+                """INSERT INTO requests (request_digest, model, utc_day, reserve_nano)
+                   VALUES (?, ?, ?, ?)""",
+                (digest, model, today, max_cost_nano),
+            )
+        return True
+
+    def record(self, request_id: str, response: ResponseEvidence) -> None:
+        """Pin a verified response and retain its entire hold until reconciliation."""
+        digest = _request_digest(request_id)
+        _validate_response(response)
+        with self._transaction(write=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM requests WHERE request_digest = ?", (digest,)
+            ).fetchone()
+            _require(
+                row is not None
+                and row["model"] == response.model
+                and response.cost_nano <= row["reserve_nano"],
+                "budget_reservation",
+            )
+            if row["response_digest"] is not None:
+                _require(_evidence(row) == response, "budget_response_conflict")
+                return
+            existing = conn.execute(
+                "SELECT 1 FROM requests WHERE response_digest = ?",
+                (response.request_id_sha256,),
+            ).fetchone()
+            _require(existing is None, "budget_duplicate_response")
+            conn.execute(
+                """UPDATE requests
+                   SET response_digest = ?, provider = ?, deployment_digest = ?,
+                       input_tokens = ?, output_tokens = ?, cost_nano = ?, cache_hit = ?
+                   WHERE sequence = ?""",
+                (
+                    response.request_id_sha256,
+                    response.provider,
+                    response.deployment_id_sha256,
+                    response.input_tokens,
+                    response.output_tokens,
+                    response.cost_nano,
+                    response.cache_hit,
+                    row["sequence"],
+                ),
+            )
+
+    def _report(self, conn) -> dict:
+        today = _utc_day()
+        totals = dict(conn.execute(_TOTALS, (today,)).fetchone())
+        del totals["latest_day"]
+        return {
+            **totals,
+            "pending": totals["requests"] - totals["verified"],
+            "utc_day": today,
+            "daily_nano": self._binding[1],
+            "lifetime_nano": self._binding[2],
+        }
+
+    def report(self) -> dict:
+        """Return aggregate state. Effective spend includes all outstanding holds."""
+        with self._transaction() as conn:
+            return self._report(conn)
+
+    def ordered_costs(self) -> list[int]:
+        """Return complete recorded costs in dispatch order."""
+        with self._transaction() as conn:
+            rows = conn.execute("SELECT cost_nano FROM requests ORDER BY sequence")
+            amounts = [row[0] for row in rows]
+            _require(None not in amounts, "budget_pending")
+            return amounts
+
+    def reconcile(self, spend_entries: list[SpendEntry], after_spend_usd: str) -> dict:
+        """Release holds atomically after a match against the full key history."""
+        _require(
+            type(spend_entries) is list and type(after_spend_usd) is str,
+            "budget_snapshot",
+        )
+        with self._transaction(write=True) as conn:
+            rows = conn.execute("SELECT * FROM requests ORDER BY sequence").fetchall()
+            _require(
+                all(row["response_digest"] is not None for row in rows),
+                "budget_pending",
+            )
+            audit = reconcile_native_spend(
+                [_evidence(row) for row in rows],
+                spend_entries,
+                before_nano=0,
+                after_spend_usd=after_spend_usd,
+            )
+            conn.execute("UPDATE requests SET reconciled = 1 WHERE reconciled = 0")
+            return {**audit, **self._report(conn)}
