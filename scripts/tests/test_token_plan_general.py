@@ -162,6 +162,15 @@ class BatchedCounter(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(AdapterError):
                 self.tolerant(str(value))
 
+    def test_observed_litellm_counter_freezes_the_pilot_and_matches_here(self):
+        # LiteLLM 1.104 on 2026-12-19, two Opus calls posted in one batch:
+        # 22+1 tokens billed 0.000108, 90+1 tokens billed 0.00037999999999999997.
+        costs = [22 * 4000 + 20000, 90 * 4000 + 20000]
+        counter = "0.0004879999999999999"
+        with self.assertRaisesRegex(AdapterError, "^live_amount$"):
+            self.strict(counter, costs)
+        self.assertEqual(self.tolerant(counter, costs), 488000)
+
     def test_exact_strings_and_sequential_replay_are_unchanged(self):
         self.assertEqual(self.tolerant("0.000168", [168000]), 168000)
         self.assertEqual(self.strict("0.000168", [168000]), 168000)
