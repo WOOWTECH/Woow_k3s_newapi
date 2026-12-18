@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -74,6 +75,32 @@ FROM requests
 """
 
 
+# Created in the same transaction as the rebind to the general profile. The
+# requests table and its constraints stay unchanged for the earlier profiles.
+_GENERAL_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS general_holds (
+        request_digest TEXT PRIMARY KEY,
+        reserved_at INTEGER NOT NULL CHECK (reserved_at > 0)
+    )""",
+    """CREATE TABLE IF NOT EXISTS general_voids (
+        request_digest TEXT PRIMARY KEY,
+        model TEXT NOT NULL,
+        utc_day TEXT NOT NULL,
+        reserve_nano INTEGER NOT NULL CHECK (reserve_nano > 0),
+        reserved_at INTEGER NOT NULL CHECK (reserved_at > 0),
+        voided_at INTEGER NOT NULL CHECK (voided_at >= reserved_at),
+        posted_nano INTEGER NOT NULL CHECK (posted_nano >= 0)
+    )""",
+)
+
+_TAIL = """
+SELECT sequence, response_digest, model, provider, deployment_digest,
+       input_tokens, output_tokens, cost_nano, utc_day
+FROM requests WHERE reconciled = 0 AND response_digest IS NOT NULL
+ORDER BY sequence
+"""
+
+
 class BudgetError(ValueError):
     """Invalid input or accounting state, with an identifier-free error code."""
 
@@ -113,6 +140,10 @@ def _request_digest(request_id):
 
 def _utc_day():
     return datetime.now(timezone.utc).date().isoformat()
+
+
+def _now():
+    return int(time.time())
 
 
 def _file_identity(path):
@@ -240,15 +271,22 @@ class Budget:
         except (OSError, sqlite3.Error):
             raise BudgetError("budget_storage") from None
 
-    def rebind_settled_pilot(self, new_limit, posted_nano):
-        """Rebind one settled, nonempty ledger in place, preserving every request."""
-        from token_plan_direct_client import PILOT_LIMIT, TIER_LIMIT
+    def rebind_settled_pilot(self, new_limit, posted_nano, *, general=False):
+        """Rebind one settled, nonempty ledger in place, preserving every request.
+
+        general adds the hold-time and void tables in the same transaction.
+        """
+        from token_plan_direct_client import GENERAL_LIMIT, PILOT_LIMIT, TIER_LIMIT
 
         digest, day, total = self._binding
         _require(
             day == total
             and _sqlite_int(new_limit, 1)
-            and {total, new_limit} == {PILOT_LIMIT, TIER_LIMIT}
+            and (
+                {total, new_limit} == {PILOT_LIMIT, TIER_LIMIT}
+                or {total, new_limit} == {TIER_LIMIT, GENERAL_LIMIT}
+            )
+            and (general is False or new_limit == GENERAL_LIMIT)
             and _sqlite_int(posted_nano)
             and posted_nano <= min(total, new_limit),
             "budget_transition",
@@ -267,7 +305,11 @@ class Budget:
                 (new_limit, new_limit, digest, day, total),
             )
             _require(cursor.rowcount == 1, "budget_binding")
-        return Budget(self._path, digest, new_limit, new_limit).report()
+            if general:
+                for statement in _GENERAL_SCHEMA:
+                    conn.execute(statement)
+        kind = GeneralBudget if general else Budget
+        return kind(self._path, digest, new_limit, new_limit).report()
 
     def reserve(self, request_id: str, model: str, max_cost_nano: int) -> bool:
         """Persist a worst-case hold before dispatch. A request ID is single-use."""
@@ -302,7 +344,14 @@ class Budget:
                    VALUES (?, ?, ?, ?)""",
                 (digest, model, today, max_cost_nano),
             )
+            self._held(conn, digest)
         return True
+
+    def _held(self, conn, digest):
+        """Record extra hold state inside the reserve transaction."""
+
+    def _released(self, conn, digest):
+        """Clear extra hold state inside the record transaction."""
 
     def record(self, request_id: str, response: ResponseEvidence) -> None:
         """Pin a verified response and retain its entire hold until reconciliation."""
@@ -342,6 +391,7 @@ class Budget:
                     row["sequence"],
                 ),
             )
+            self._released(conn, digest)
 
     def _report(self, conn) -> dict:
         today = _utc_day()
@@ -388,3 +438,172 @@ class Budget:
             )
             conn.execute("UPDATE requests SET reconciled = 1 WHERE reconciled = 0")
             return {**audit, **self._report(conn)}
+
+
+class GeneralBudget(Budget):
+    """The same ledger after the general rebind, with recoverable failed holds.
+
+    A dispatch that fails after its hold leaves one pending request. Only a
+    hold older than the proxy's batched posting delay can be released, and
+    only when the key counter equals every verified cost, so the failed call
+    was never posted. Reconciliation covers the unreconciled tail only. The
+    full key counter still has to equal all verified costs.
+    """
+
+    def __init__(self, path, key_digest: str, daily_nano: int, lifetime_nano: int):
+        super().__init__(path, key_digest, daily_nano, lifetime_nano)
+        with self._transaction() as conn:
+            conn.execute("SELECT request_digest FROM general_holds LIMIT 0")
+            conn.execute("SELECT request_digest FROM general_voids LIMIT 0")
+
+    def _held(self, conn, digest):
+        conn.execute("INSERT INTO general_holds VALUES (?, ?)", (digest, _now()))
+
+    def _released(self, conn, digest):
+        conn.execute("DELETE FROM general_holds WHERE request_digest = ?", (digest,))
+
+    def verified_costs(self) -> list[int]:
+        """Recorded costs in dispatch order, without the one pending hold."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT cost_nano FROM requests "
+                "WHERE response_digest IS NOT NULL ORDER BY sequence"
+            )
+            return [row[0] for row in rows]
+
+    def settled_hold(self, settle_seconds: int) -> None:
+        """Read-only gate before the counter check: one hold, old enough to void."""
+        _require(_sqlite_int(settle_seconds, 1), "budget_void")
+        now = _now()
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT request_digest FROM requests WHERE response_digest IS NULL"
+            ).fetchall()
+            _require(len(rows) == 1, "budget_no_pending")
+            hold = conn.execute(
+                "SELECT reserved_at FROM general_holds WHERE request_digest = ?",
+                (rows[0]["request_digest"],),
+            ).fetchone()
+            _require(hold is not None, "budget_void")
+            _require(now - hold["reserved_at"] >= settle_seconds, "budget_settling")
+
+    def void_settled_hold(self, settle_seconds: int, posted_nano: int) -> dict:
+        """Release the newest pending hold once the counter shows it was not posted."""
+        _require(
+            _sqlite_int(settle_seconds, 1) and _sqlite_int(posted_nano), "budget_void"
+        )
+        now = _now()
+        with self._transaction(write=True) as conn:
+            rows = conn.execute(
+                "SELECT * FROM requests WHERE response_digest IS NULL"
+            ).fetchall()
+            last = conn.execute("SELECT max(sequence) FROM requests").fetchone()[0]
+            _require(rows, "budget_no_pending")
+            _require(len(rows) == 1 and rows[0]["sequence"] == last, "budget_void")
+            (row,) = rows
+            hold = conn.execute(
+                "SELECT reserved_at FROM general_holds WHERE request_digest = ?",
+                (row["request_digest"],),
+            ).fetchone()
+            _require(hold is not None, "budget_void")
+            _require(now - hold["reserved_at"] >= settle_seconds, "budget_settling")
+            verified = conn.execute(
+                "SELECT coalesce(sum(cost_nano), 0) FROM requests "
+                "WHERE response_digest IS NOT NULL"
+            ).fetchone()[0]
+            _require(posted_nano == verified, "budget_void_posted")
+            conn.execute(
+                "INSERT INTO general_voids VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row["request_digest"],
+                    row["model"],
+                    row["utc_day"],
+                    row["reserve_nano"],
+                    hold["reserved_at"],
+                    now,
+                    posted_nano,
+                ),
+            )
+            conn.execute(
+                "DELETE FROM general_holds WHERE request_digest = ?",
+                (row["request_digest"],),
+            )
+            cursor = conn.execute(
+                "DELETE FROM requests WHERE sequence = ? AND response_digest IS NULL",
+                (row["sequence"],),
+            )
+            _require(cursor.rowcount == 1, "budget_void")
+            return {"voided": 1, **self._report(conn)}
+
+    def tail(self) -> dict:
+        """Verified, unreconciled requests for the next spend-log match."""
+        with self._transaction() as conn:
+            rows = [dict(row) for row in conn.execute(_TAIL).fetchall()]
+            return {"report": self._report(conn), "rows": rows}
+
+    def reconcile_tail(
+        self,
+        spend_entries: list[SpendEntry],
+        posted_nano: int,
+        through_sequence: int,
+        prefix_nano: int,
+    ) -> dict:
+        """Release the holds of unreconciled requests up to through_sequence.
+
+        Earlier rows stay matched and later requests can still be in flight.
+        prefix_nano must be the cost of every row up to through_sequence. The
+        live key counter must equal one prefix total of the verified costs that
+        covers at least those rows, so an unexplained debit still blocks.
+        """
+        _require(
+            type(spend_entries) is list
+            and _sqlite_int(posted_nano)
+            and _sqlite_int(through_sequence)
+            and _sqlite_int(prefix_nano),
+            "budget_snapshot",
+        )
+        with self._transaction(write=True) as conn:
+            rows = conn.execute("SELECT * FROM requests ORDER BY sequence").fetchall()
+            upto = [row for row in rows if row["sequence"] <= through_sequence]
+            later = rows[len(upto) :]
+            _require(
+                all(row["response_digest"] is not None for row in upto)
+                and all(row["response_digest"] is not None for row in later[:-1]),
+                "budget_pending",
+            )
+            _require(
+                sum(row["cost_nano"] for row in upto) == prefix_nano, "budget_snapshot"
+            )
+            totals = {prefix_nano}
+            running = prefix_nano
+            for row in later:
+                if row["response_digest"] is None:
+                    break
+                running += row["cost_nano"]
+                totals.add(running)
+            _require(posted_nano >= prefix_nano, "budget_counter_lagging")
+            _require(posted_nano in totals, "budget_posted")
+            tail = [row for row in upto if row["reconciled"] == 0]
+            if not tail:
+                _require(not spend_entries, "budget_snapshot")
+                audit = {
+                    "requests": 0,
+                    "internal_nano": 0,
+                    "unknown_stream_flag": 0,
+                    "unknown_proxy_cache": 0,
+                    "independent_supplier_posting": False,
+                }
+                return {**audit, "tail": 0, **self._report(conn)}
+            audit = reconcile_native_spend(
+                [_evidence(row) for row in tail],
+                spend_entries,
+                before_nano=0,
+                after_nano=sum(row["cost_nano"] for row in tail),
+            )
+            cursor = conn.execute(
+                "UPDATE requests SET reconciled = 1 "
+                "WHERE reconciled = 0 AND sequence <= ?",
+                (through_sequence,),
+            )
+            _require(cursor.rowcount == len(tail), "budget_snapshot")
+            return {**audit, "tail": len(tail), **self._report(conn)}

@@ -92,6 +92,24 @@ def render_tier_pilot(peer, ip, workspace, instance, *, close, reverse=False):
     )
 
 
+def render_general(peer, ip, workspace, instance, *, close, reverse=False):
+    """Existing settled volume and key only. Rebind Pro/Max to every eligible member.
+
+    reverse returns to the Pro/Max pilot cap, only before general traffic.
+    """
+    if type(close) is not int or not 0 < close <= 2**32 or type(reverse) is not bool:
+        raise ValueError("general parameters")
+    return _render(
+        peer,
+        ip,
+        workspace,
+        instance,
+        channel_secret=APP,
+        close=close,
+        transition="tier-general-rollback" if reverse else "tier-general",
+    )
+
+
 def _render(peer, ip, workspace, instance, *, channel_secret, close, transition=None):
     """Return ordered create-only manifests. Wait for init to succeed before serving."""
     if (
