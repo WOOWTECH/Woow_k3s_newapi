@@ -13,7 +13,13 @@ from pathlib import Path
 
 from token_plan_direct_audit import SpendEntry
 from token_plan_direct_budget import Budget
-from token_plan_direct_client import PILOT_LIMIT, Client, PilotClient
+from token_plan_direct_client import (
+    PILOT_LIMIT,
+    TIER_LIMIT,
+    Client,
+    PilotClient,
+    TierPilotClient,
+)
 from token_plan_direct_contract import AdapterError
 from token_plan_direct_http import make_server
 
@@ -129,13 +135,35 @@ def runtime(config, key):
     """The profile is in the immutable release, never in a member request."""
     if type(config) is dict and set(config) == {"ip", "peer"}:
         return Client(config["ip"], key, ALIAS), DAILY, LIFETIME
-    if (
-        type(config) is dict
-        and set(config) == {"ip", "peer", "profile", "close"}
-        and config["profile"] == "lite-pilot"
-    ):
-        return PilotClient(config["ip"], key, config["close"]), PILOT_LIMIT, PILOT_LIMIT
+    if type(config) is dict and set(config) == {"ip", "peer", "profile", "close"}:
+        if config["profile"] == "lite-pilot":
+            return (
+                PilotClient(config["ip"], key, config["close"]),
+                PILOT_LIMIT,
+                PILOT_LIMIT,
+            )
+        if config["profile"] == "tier-pilot":
+            return (
+                TierPilotClient(config["ip"], key, config["close"]),
+                TIER_LIMIT,
+                TIER_LIMIT,
+            )
     raise AdapterError("live_profile")
+
+
+def rebind_pilot(client):
+    """One-shot operator action. Never run automatically on startup."""
+    if type(client) is TierPilotClient:
+        old, new = PILOT_LIMIT, TIER_LIMIT
+    elif type(client) is PilotClient:
+        old, new = TIER_LIMIT, PILOT_LIMIT
+    else:
+        raise AdapterError("live_profile")
+    with (DIRECTORY / "writer.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ledger = Budget(DIRECTORY / "budget.db", client.key_digest, old, old)
+        posted = client.check_key(ledger.ordered_costs)
+        return ledger.rebind_settled_pilot(new, posted)
 
 
 def run(mode, *, wait=False):
@@ -143,7 +171,14 @@ def run(mode, *, wait=False):
     config = json.loads(Path("/app/config.json").read_bytes())
     client, daily, lifetime = runtime(config, (SECRETS / "api-key").read_text("ascii"))
     args = (DIRECTORY / "budget.db", client.key_digest, daily, lifetime)
+    if mode == "--rebind-pilot":
+        _private_ledger()
+        if wait:
+            _wait_for_network(config["ip"])
+        return rebind_pilot(client)
     if mode == "--initialize":
+        if type(client) is TierPilotClient:
+            raise AdapterError("live_profile")
         if wait:
             _wait_for_network(config["ip"])
         if client.check_key() != 0:

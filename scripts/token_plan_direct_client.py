@@ -301,6 +301,7 @@ class Client:
 
 PILOT_ALIAS = "woow-token-plan-native-prod-lite-1217"
 PILOT_LIMIT = 15_000_000_000
+TIER_LIMIT = 50_000_000_000
 
 
 class PilotClient(Client):
@@ -314,3 +315,9 @@ class PilotClient(Client):
         _require(type(close) is int and 0 < close <= 2**32, "live_window")
         super().__init__(service_ip, key, PILOT_ALIAS)
         self._valid_until = close + 31 * 86400
+
+
+class TierPilotClient(PilotClient):
+    """One existing Lite and one choice of Lite, Pro or Max on the same key."""
+
+    _cap = TIER_LIMIT
