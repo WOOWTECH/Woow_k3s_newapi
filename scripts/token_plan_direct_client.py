@@ -4,6 +4,7 @@ The caller owns the isolated network, key checks, admission and settlement.
 This client returns response evidence, not proof of a posted debit.
 """
 
+import math
 import re
 import socket
 from contextlib import closing
@@ -27,6 +28,8 @@ _BUDGET_NANO = 100_000_000
 _MAX_KEY_LIFETIME = 86400
 _KEY = re.compile(r"sk-[A-Za-z0-9_.-]{16,100}", re.ASCII)
 _PROVIDER_PREFIXES = ("sk-or-", "sk-proj-", "sk-svcacct-", "sk-ant-", "sk-admin-")
+_UNIT_ROUNDOFF = 2.0**-53
+_MAX_FLOAT_BOUND_NANO = 99
 _AMOUNT = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,20})?(?:[eE][+-]?[0-9]{1,2})?", re.ASCII)
 _ROUTE_OVERRIDES = (
     "aliases",
@@ -59,12 +62,28 @@ def _nano(value, limit=_BUDGET_NANO):
     return nano
 
 
-def aggregate_nano(value, recorded, *, limit=_BUDGET_NANO):
+def _float_bound(count, total):
+    """Nano bound for any binary64 summation tree of nonnegative exact costs.
+
+    Each posted term is a few roundings from its exact nano cost and the tree
+    has count - 1 additions, so (2 * count + 4) unit roundoffs of the total
+    covers both. One extra nano absorbs the ceiling.
+    """
+    return math.ceil((2 * count + 4) * _UNIT_ROUNDOFF * total) + 1
+
+
+def aggregate_nano(value, recorded, *, limit=_BUDGET_NANO, tolerant=False):
     """Check a cumulative counter, never a line price or a settlement.
 
     An async key counter can encode the binary64 sum of exact posted costs.
     Reproduce that serialization only from the bound, ordered receipts. Do
     not accept a tolerance, round a debit, or generalize to unknown spend.
+
+    tolerant is only for a key whose proxy batches increments before adding
+    them, which changes the binary64 summation order. It accepts a receipt
+    prefix within the rounding bound of that prefix. The bound stays at most
+    _MAX_FLOAT_BOUND_NANO, below half of the smallest nonzero cost (one
+    cached Opus token, 200 nano), so it never hides or invents a debit.
     """
     try:
         return _nano(value, limit)
@@ -78,14 +97,25 @@ def aggregate_nano(value, recorded, *, limit=_BUDGET_NANO):
         ):
             raise
     total = 0
+    count = 0
     encoded = 0.0
     matched = None
+    near = None
+    observed = Decimal(value) * 1_000_000_000
     for amount in recorded():
         _require(type(amount) is int and 0 <= amount <= limit, "live_amount")
         total += amount
+        count += 1
         encoded += amount / 1_000_000_000
         if Decimal(str(encoded)) == Decimal(value):
             matched = total
+        if tolerant:
+            bound = _float_bound(count, total)
+            _require(bound <= _MAX_FLOAT_BOUND_NANO, "live_amount")
+            if abs(observed - total) <= bound:
+                near = total
+    if matched is None and tolerant:
+        matched = near
     # A delayed prefix cannot clear holds. Reconciliation separately
     # requires every receipt and the full exact sum.
     _require(total <= limit and matched is not None, "live_amount")
@@ -132,6 +162,9 @@ class Client:
     _cap = _BUDGET_NANO
     _lifetime = _MAX_KEY_LIFETIME
     _valid_until = 0
+    _rpm = 6
+    _tpm = 16384
+    _tolerant = False
 
     def __init__(self, service_ip: str, key: str, alias: str):
         try:
@@ -245,9 +278,9 @@ class Client:
             and all(type(model) is str for model in models)
             and sorted(models) == sorted(DEPLOYMENTS)
             and type(info.get("rpm_limit")) is int
-            and info["rpm_limit"] == 6
+            and info["rpm_limit"] == self._rpm
             and type(info.get("tpm_limit")) is int
-            and info["tpm_limit"] == 16384
+            and info["tpm_limit"] == self._tpm
             and (info.get("blocked") is None or info["blocked"] is False)
             and info.get("budget_duration") is None
             and info.get("budget_reset_at") is None
@@ -272,7 +305,9 @@ class Client:
             and expiration.timestamp() >= self._valid_until,
             "live_key_expiry",
         )
-        return aggregate_nano(info.get("spend"), recorded, limit=self._cap)
+        return aggregate_nano(
+            info.get("spend"), recorded, limit=self._cap, tolerant=self._tolerant
+        )
 
     def complete(self, prepared: PreparedRequest) -> tuple[dict, ResponseEvidence]:
         _require(type(prepared) is PreparedRequest, "prepared_request")
@@ -302,6 +337,7 @@ class Client:
 PILOT_ALIAS = "woow-token-plan-native-prod-lite-1217"
 PILOT_LIMIT = 15_000_000_000
 TIER_LIMIT = 50_000_000_000
+GENERAL_LIMIT = 100_000_000_000
 
 
 class PilotClient(Client):
@@ -321,3 +357,23 @@ class TierPilotClient(PilotClient):
     """One existing Lite and one choice of Lite, Pro or Max on the same key."""
 
     _cap = TIER_LIMIT
+
+
+class GeneralClient(PilotClient):
+    """Every eligible member on the same settled key and ledger.
+
+    The bridge still dispatches one request at a time. Headroom keeps the
+    proxy rate limits above that serial throughput: 120 requests and
+    120 * MAX_CONTEXT tokens per minute. The key must cover checkout + 30 days
+    and a recovery buffer from the reviewed close, and expire within 120 days.
+    """
+
+    _cap = GENERAL_LIMIT
+    _rpm = 120
+    _tpm = 120 * 8192
+    _lifetime = 120 * 86400
+    _tolerant = True
+
+
+class GeneralRollbackClient(TierPilotClient):
+    """Serve the Pro/Max pilot again. Only before general traffic needs tolerance."""

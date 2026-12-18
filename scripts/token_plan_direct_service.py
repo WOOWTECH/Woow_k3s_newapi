@@ -12,11 +12,14 @@ from decimal import Decimal
 from pathlib import Path
 
 from token_plan_direct_audit import SpendEntry
-from token_plan_direct_budget import Budget
+from token_plan_direct_budget import Budget, GeneralBudget
 from token_plan_direct_client import (
+    GENERAL_LIMIT,
     PILOT_LIMIT,
     TIER_LIMIT,
     Client,
+    GeneralClient,
+    GeneralRollbackClient,
     PilotClient,
     TierPilotClient,
 )
@@ -28,6 +31,9 @@ LIFETIME = 100_000_000
 DIRECTORY = Path("/data/ledger")
 SECRETS = Path("/run/auth")
 ALIAS = "woow-token-plan-pair-member-1217"
+# LiteLLM 1.104 batches key increments every 10 seconds by default. A failed
+# general dispatch must stay held well past that before its hold is released.
+SETTLE_SECONDS = 120
 
 
 def _failure(exc):
@@ -63,6 +69,40 @@ def dispatcher(client, budget):
             # An async spend log may lag the most recent verified response.
             # Reject an unexpected external debit or any unrecovered hold.
             state = budget.report()
+            used = client.check_key(budget.ordered_costs)
+            if (
+                state["pending"]
+                or used > state["cost_nano"]
+                or not budget.reserve(
+                    request_id, prepared.model, prepared.max_cost_nano
+                )
+            ):
+                raise AdapterError("live_frozen")
+            reply, receipt = client.complete(prepared)
+            budget.record(request_id, receipt)
+            return reply
+        except Exception as exc:  # noqa: BLE001  Sanitize the process boundary.
+            print(_failure(exc), file=sys.stderr, flush=True)
+            raise AdapterError("live_rejected") from None
+
+    return send
+
+
+def general_dispatcher(client, budget):
+    """Serial dispatch for every eligible member.
+
+    A failed call can leave one hold. Release it only after the settle time,
+    when the key counter equals all verified costs and so never posted it.
+    Until then, and after any unexplained debit, every request is refused.
+    """
+
+    def send(request_id, prepared):
+        try:
+            state = budget.report()
+            if state["pending"]:
+                posted = client.check_key(budget.verified_costs)
+                budget.void_settled_hold(SETTLE_SECONDS, posted)
+                state = budget.report()
             used = client.check_key(budget.ordered_costs)
             if (
                 state["pending"]
@@ -148,12 +188,28 @@ def runtime(config, key):
                 TIER_LIMIT,
                 TIER_LIMIT,
             )
+        if config["profile"] == "tier-general":
+            return (
+                GeneralClient(config["ip"], key, config["close"]),
+                GENERAL_LIMIT,
+                GENERAL_LIMIT,
+            )
+        if config["profile"] == "tier-general-rollback":
+            return (
+                GeneralRollbackClient(config["ip"], key, config["close"]),
+                TIER_LIMIT,
+                TIER_LIMIT,
+            )
     raise AdapterError("live_profile")
 
 
 def rebind_pilot(client):
     """One-shot operator action. Never run automatically on startup."""
-    if type(client) is TierPilotClient:
+    if type(client) is GeneralClient:
+        old, new = TIER_LIMIT, GENERAL_LIMIT
+    elif type(client) is GeneralRollbackClient:
+        old, new = GENERAL_LIMIT, TIER_LIMIT
+    elif type(client) is TierPilotClient:
         old, new = PILOT_LIMIT, TIER_LIMIT
     elif type(client) is PilotClient:
         old, new = TIER_LIMIT, PILOT_LIMIT
@@ -163,7 +219,9 @@ def rebind_pilot(client):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         ledger = Budget(DIRECTORY / "budget.db", client.key_digest, old, old)
         posted = client.check_key(ledger.ordered_costs)
-        return ledger.rebind_settled_pilot(new, posted)
+        return ledger.rebind_settled_pilot(
+            new, posted, general=type(client) is GeneralClient
+        )
 
 
 def run(mode, *, wait=False):
@@ -177,7 +235,7 @@ def run(mode, *, wait=False):
             _wait_for_network(config["ip"])
         return rebind_pilot(client)
     if mode == "--initialize":
-        if type(client) is TierPilotClient:
+        if type(client) in (TierPilotClient, GeneralClient, GeneralRollbackClient):
             raise AdapterError("live_profile")
         if wait:
             _wait_for_network(config["ip"])
@@ -187,9 +245,22 @@ def run(mode, *, wait=False):
         return Budget.create(*args).report()
     if mode == "--serve":
         _private_ledger()
-    budget = Budget(*args)
+    general = type(client) is GeneralClient
+    budget = (GeneralBudget if general else Budget)(*args)
     if mode == "--report":
         return budget.report()
+    if general and mode == "--tail":
+        return budget.tail()
+    if general and mode == "--void-pending":
+        posted = client.check_key(budget.verified_costs)
+        return budget.void_settled_hold(SETTLE_SECONDS, posted)
+    if general and mode == "--reconcile":
+        snapshot = _snapshot(sys.stdin.buffer.read(1_048_577))
+        posted = client.check_key(budget.ordered_costs)
+        if posted != snapshot["after_nano"]:
+            raise AdapterError("live_balance")
+        entries = [SpendEntry(**row) for row in snapshot["rows"]]
+        return budget.reconcile_tail(entries, posted)
     if mode == "--reconcile":
         snapshot = _snapshot(sys.stdin.buffer.read(1_048_577))
         if client.check_key(budget.ordered_costs) != snapshot["after_nano"]:
@@ -203,7 +274,7 @@ def run(mode, *, wait=False):
         with make_server(
             config["peer"],
             (SECRETS / "bearer").read_text("ascii"),
-            dispatcher(client, budget),
+            (general_dispatcher if general else dispatcher)(client, budget),
         ) as server:
             server.serve_forever()
 
