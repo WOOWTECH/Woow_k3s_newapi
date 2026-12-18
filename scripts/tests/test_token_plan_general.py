@@ -417,7 +417,7 @@ class GeneralLedger(LedgerCase):
         self.assertEqual(
             (report["voided"], report["pending"], report["held_nano"]), (1, 0, 0)
         )
-        with self.assertRaisesRegex(ledger.BudgetError, "void"):
+        with self.assertRaisesRegex(ledger.BudgetError, "no_pending"):
             self.budget.void_settled_hold(120, 168000)
         with self.assertRaisesRegex(ledger.BudgetError, "duplicate"):
             self.budget.reserve("request-1", OPUS, 1)
@@ -635,6 +635,21 @@ class GeneralModes(LedgerCase):
         with self.assertRaisesRegex(AdapterError, "^live_settling$"):
             service.run("--void-pending")
         self.assertEqual(self.check.call_count, calls)
+        self.clock[0] += service.SETTLE_SECONDS
+        real = ledger.GeneralBudget.void_settled_hold
+
+        def swapped(budget, settle, posted):
+            # The dispatcher released the hold and reserved a fresh one.
+            budget.void_settled_hold = real.__get__(budget)
+            real(budget, settle, posted)
+            budget.reserve("fresh", OPUS, 300000)
+            return real(budget, settle, posted)
+
+        with (
+            patch.object(ledger.GeneralBudget, "void_settled_hold", swapped),
+            self.assertRaisesRegex(AdapterError, "^live_settling$"),
+        ):
+            service.run("--void-pending")
         self.clock[0] += service.SETTLE_SECONDS
         self.assertEqual(service.run("--void-pending")["pending"], 0)
 

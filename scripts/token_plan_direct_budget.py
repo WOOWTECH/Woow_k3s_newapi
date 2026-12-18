@@ -498,6 +498,7 @@ class GeneralBudget(Budget):
                 "SELECT * FROM requests WHERE response_digest IS NULL"
             ).fetchall()
             last = conn.execute("SELECT max(sequence) FROM requests").fetchone()[0]
+            _require(rows, "budget_no_pending")
             _require(len(rows) == 1 and rows[0]["sequence"] == last, "budget_void")
             (row,) = rows
             hold = conn.execute(

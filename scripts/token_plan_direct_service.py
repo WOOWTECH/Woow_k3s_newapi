@@ -273,7 +273,9 @@ def run(mode, *, wait=False):
     if general and mode == "--void-pending":
         _benign(budget.settled_hold, SETTLE_SECONDS)
         posted = client.check_key(budget.verified_costs)
-        return budget.void_settled_hold(SETTLE_SECONDS, posted)
+        # The serving dispatcher can release this hold and reserve the next
+        # one between the two reads. Report that as benign, too.
+        return _benign(budget.void_settled_hold, SETTLE_SECONDS, posted)
     if general and mode == "--reconcile":
         snapshot = _snapshot(
             sys.stdin.buffer.read(1_048_577),
