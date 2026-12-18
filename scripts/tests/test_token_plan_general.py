@@ -428,27 +428,80 @@ class GeneralLedger(LedgerCase):
     def test_tail_reconcile_matches_only_new_rows_against_the_full_counter(self):
         first = [self.request(self.budget) for _ in range(3)]
         tail = self.budget.tail()
-        self.assertEqual([row["response_digest"] for row in tail["rows"]],
-                         [e.request_id_sha256 for e in first])
+        self.assertEqual(
+            [row["response_digest"] for row in tail["rows"]],
+            [e.request_id_sha256 for e in first],
+        )
+        through = tail["rows"][-1]["sequence"]
         total = 168000 * 4
+        entries = [_spend(e) for e in first]
+        with self.assertRaisesRegex(ledger.BudgetError, "counter_lagging"):
+            self.budget.reconcile_tail(entries, total - 168000, through, total)
         with self.assertRaisesRegex(ledger.BudgetError, "posted"):
-            self.budget.reconcile_tail([_spend(e) for e in first], total - 168000)
+            self.budget.reconcile_tail(entries, total + 200, through, total)
+        with self.assertRaisesRegex(ledger.BudgetError, "snapshot"):
+            self.budget.reconcile_tail(entries, total, through, total - 1)
         with self.assertRaises(DirectAuditError):
-            self.budget.reconcile_tail([_spend(e) for e in first[:2]], total)
-        result = self.budget.reconcile_tail([_spend(e) for e in first], total)
-        self.assertEqual((result["tail"], result["reconciled"], result["held_nano"]), (3, 4, 0))
+            self.budget.reconcile_tail(entries[:2], total, through, total)
+        result = self.budget.reconcile_tail(entries, total, through, total)
+        self.assertEqual(
+            (result["tail"], result["reconciled"], result["held_nano"]), (3, 4, 0)
+        )
         second = self.request(self.budget, cost=0, model=SONNET)
+        through = self.budget.tail()["rows"][-1]["sequence"]
         with self.assertRaises(DirectAuditError):
-            self.budget.reconcile_tail([_spend(first[0]), _spend(second)], total)
-        result = self.budget.reconcile_tail([_spend(second)], total)
+            self.budget.reconcile_tail(
+                [_spend(first[0]), _spend(second)], total, through, total
+            )
+        result = self.budget.reconcile_tail([_spend(second)], total, through, total)
         self.assertEqual((result["tail"], result["reconciled"]), (1, 5))
-        empty = self.budget.reconcile_tail([], total)
+        empty = self.budget.reconcile_tail([], total, through, total)
         self.assertEqual(empty["tail"], 0)
         with self.assertRaisesRegex(ledger.BudgetError, "snapshot"):
-            self.budget.reconcile_tail([_spend(second)], total)
-        self.budget.reserve("open", OPUS, 300000)
+            self.budget.reconcile_tail([_spend(second)], total, through, total)
+
+    def test_traffic_after_the_snapshot_never_blocks_its_reconcile(self):
+        first = [self.request(self.budget) for _ in range(2)]
+        snap = self.budget.tail()
+        through = snap["rows"][-1]["sequence"]
+        prefix = snap["report"]["cost_nano"]
+        later = self.request(self.budget, cost=200000)
+        self.budget.reserve("in-flight", OPUS, 300000)
+        entries = [_spend(e) for e in first]
+        for posted in (prefix, prefix + 200000):
+            with self.subTest(posted=posted):
+                result = self.budget.reconcile_tail(entries, posted, through, prefix)
+                self.assertEqual(result["pending"], 1)
+                self.budget = self.general()
+                conn = ledger._connect(self.path)
+                try:
+                    conn.execute(
+                        "UPDATE requests SET reconciled = 0 WHERE sequence > 1"
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+        with self.assertRaisesRegex(ledger.BudgetError, "posted"):
+            self.budget.reconcile_tail(entries, prefix + 100000, through, prefix)
+        with self.assertRaisesRegex(ledger.BudgetError, "posted"):
+            self.budget.reconcile_tail(entries, prefix + 200000 + 1, through, prefix)
+        result = self.budget.reconcile_tail(entries, prefix, through, prefix)
+        self.assertEqual((result["tail"], result["reconciled"]), (2, 3))
+        self.assertEqual(self.budget.tail()["rows"][0]["response_digest"],
+                         later.request_id_sha256)
         with self.assertRaisesRegex(ledger.BudgetError, "pending"):
-            self.budget.reconcile_tail([], total)
+            self.budget.reconcile_tail(
+                [_spend(later)], prefix + 200000, through + 2, prefix + 200000
+            )
+
+    def test_only_an_old_single_hold_is_ready_to_void(self):
+        with self.assertRaisesRegex(ledger.BudgetError, "no_pending"):
+            self.budget.settled_hold(120)
+        self.budget.reserve("lost", OPUS, 300000)
+        with self.assertRaisesRegex(ledger.BudgetError, "settling"):
+            self.budget.settled_hold(120)
+        self.clock[0] += 120
+        self.assertIsNone(self.budget.settled_hold(120))
 
 
 class GeneralDispatch(LedgerCase):
@@ -476,9 +529,11 @@ class GeneralDispatch(LedgerCase):
         self.live.complete.side_effect = None
         self.live.complete.return_value = ({"id": "ok"}, _evidence(90))
         self.clock[0] += service.SETTLE_SECONDS - 1
+        checks = self.live.check_key.call_count
         with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
             self.send("early", self.prepared)
         self.assertEqual(self.live.complete.call_count, 1)
+        self.assertEqual(self.live.check_key.call_count, checks)
         self.clock[0] += 1
         self.assertEqual(self.send("later", self.prepared), {"id": "ok"})
         report = self.budget.report()
@@ -527,8 +582,11 @@ class GeneralModes(LedgerCase):
             )
         )
 
-    def snapshot(self, rows, after):
-        payload = json.dumps({"rows": rows, "after_nano": after}).encode()
+    def snapshot(self, rows, after, through=None):
+        body = {"rows": rows, "after_nano": after}
+        if through is not None:
+            body["through_sequence"] = through
+        payload = json.dumps(body).encode()
         return patch.object(
             service.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload))
         )
@@ -542,14 +600,32 @@ class GeneralModes(LedgerCase):
             for k in SpendEntry.__dataclass_fields__
             if k not in ("stream", "cache_hit")
         }
-        with self.snapshot([row], 168000), self.assertRaisesRegex(AdapterError, "balance"):
+        through = tail["rows"][0]["sequence"]
+        with self.snapshot([row], 336000), self.assertRaises(ValueError):
             service.run("--reconcile")
-        with self.snapshot([row], 336000):
+        self.check.side_effect = lambda self_, recorded: sum(recorded()) - 168000
+        with (
+            self.snapshot([row], 336000, through),
+            self.assertRaisesRegex(AdapterError, "^live_lagging$"),
+        ):
+            service.run("--reconcile")
+        self.check.side_effect = lambda self_, recorded: sum(recorded()) + 200
+        with (
+            self.snapshot([row], 336000, through),
+            self.assertRaisesRegex(ledger.BudgetError, "posted"),
+        ):
+            service.run("--reconcile")
+        self.check.side_effect = lambda self_, recorded: sum(recorded())
+        with self.snapshot([row], 336000, through):
             result = service.run("--reconcile")
         self.assertEqual((result["tail"], result["held_nano"]), (1, 0))
-        self.budget.reserve("lost", OPUS, 300000)
-        with self.assertRaisesRegex(ledger.BudgetError, "settling"):
+        with self.assertRaisesRegex(AdapterError, "^live_no_pending$"):
             service.run("--void-pending")
+        self.budget.reserve("lost", OPUS, 300000)
+        calls = self.check.call_count
+        with self.assertRaisesRegex(AdapterError, "^live_settling$"):
+            service.run("--void-pending")
+        self.assertEqual(self.check.call_count, calls)
         self.clock[0] += service.SETTLE_SECONDS
         self.assertEqual(service.run("--void-pending")["pending"], 0)
 

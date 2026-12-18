@@ -471,6 +471,22 @@ class GeneralBudget(Budget):
             )
             return [row[0] for row in rows]
 
+    def settled_hold(self, settle_seconds: int) -> None:
+        """Read-only gate before the counter check: one hold, old enough to void."""
+        _require(_sqlite_int(settle_seconds, 1), "budget_void")
+        now = _now()
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT request_digest FROM requests WHERE response_digest IS NULL"
+            ).fetchall()
+            _require(len(rows) == 1, "budget_no_pending")
+            hold = conn.execute(
+                "SELECT reserved_at FROM general_holds WHERE request_digest = ?",
+                (rows[0]["request_digest"],),
+            ).fetchone()
+            _require(hold is not None, "budget_void")
+            _require(now - hold["reserved_at"] >= settle_seconds, "budget_settling")
+
     def void_settled_hold(self, settle_seconds: int, posted_nano: int) -> dict:
         """Release the newest pending hold once the counter shows it was not posted."""
         _require(
@@ -524,29 +540,50 @@ class GeneralBudget(Budget):
             rows = [dict(row) for row in conn.execute(_TAIL).fetchall()]
             return {"report": self._report(conn), "rows": rows}
 
-    def reconcile_tail(self, spend_entries: list[SpendEntry], posted_nano: int) -> dict:
-        """Release every unreconciled hold after matching only that tail.
+    def reconcile_tail(
+        self,
+        spend_entries: list[SpendEntry],
+        posted_nano: int,
+        through_sequence: int,
+        prefix_nano: int,
+    ) -> dict:
+        """Release the holds of unreconciled requests up to through_sequence.
 
-        Earlier rows stay matched. The live key counter must equal the sum of
-        all verified costs, so an unexplained debit anywhere still blocks.
+        Earlier rows stay matched and later requests can still be in flight.
+        prefix_nano must be the cost of every row up to through_sequence. The
+        live key counter must equal one prefix total of the verified costs that
+        covers at least those rows, so an unexplained debit still blocks.
         """
         _require(
-            type(spend_entries) is list and _sqlite_int(posted_nano),
+            type(spend_entries) is list
+            and _sqlite_int(posted_nano)
+            and _sqlite_int(through_sequence)
+            and _sqlite_int(prefix_nano),
             "budget_snapshot",
         )
         with self._transaction(write=True) as conn:
-            pending = conn.execute(
-                "SELECT 1 FROM requests WHERE response_digest IS NULL"
-            ).fetchone()
-            _require(pending is None, "budget_pending")
-            total = conn.execute(
-                "SELECT coalesce(sum(cost_nano), 0) FROM requests"
-            ).fetchone()[0]
-            _require(posted_nano == total, "budget_posted")
-            rows = conn.execute(
-                "SELECT * FROM requests WHERE reconciled = 0 ORDER BY sequence"
-            ).fetchall()
-            if not rows:
+            rows = conn.execute("SELECT * FROM requests ORDER BY sequence").fetchall()
+            upto = [row for row in rows if row["sequence"] <= through_sequence]
+            later = rows[len(upto) :]
+            _require(
+                all(row["response_digest"] is not None for row in upto)
+                and all(row["response_digest"] is not None for row in later[:-1]),
+                "budget_pending",
+            )
+            _require(
+                sum(row["cost_nano"] for row in upto) == prefix_nano, "budget_snapshot"
+            )
+            totals = {prefix_nano}
+            running = prefix_nano
+            for row in later:
+                if row["response_digest"] is None:
+                    break
+                running += row["cost_nano"]
+                totals.add(running)
+            _require(posted_nano >= prefix_nano, "budget_counter_lagging")
+            _require(posted_nano in totals, "budget_posted")
+            tail = [row for row in upto if row["reconciled"] == 0]
+            if not tail:
                 _require(not spend_entries, "budget_snapshot")
                 audit = {
                     "requests": 0,
@@ -557,15 +594,15 @@ class GeneralBudget(Budget):
                 }
                 return {**audit, "tail": 0, **self._report(conn)}
             audit = reconcile_native_spend(
-                [_evidence(row) for row in rows],
+                [_evidence(row) for row in tail],
                 spend_entries,
                 before_nano=0,
-                after_nano=sum(row["cost_nano"] for row in rows),
+                after_nano=sum(row["cost_nano"] for row in tail),
             )
             cursor = conn.execute(
                 "UPDATE requests SET reconciled = 1 "
                 "WHERE reconciled = 0 AND sequence <= ?",
-                (rows[-1]["sequence"],),
+                (through_sequence,),
             )
-            _require(cursor.rowcount == len(rows), "budget_snapshot")
-            return {**audit, "tail": len(rows), **self._report(conn)}
+            _require(cursor.rowcount == len(tail), "budget_snapshot")
+            return {**audit, "tail": len(tail), **self._report(conn)}

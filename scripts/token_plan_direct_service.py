@@ -12,7 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from token_plan_direct_audit import SpendEntry
-from token_plan_direct_budget import Budget, GeneralBudget
+from token_plan_direct_budget import Budget, BudgetError, GeneralBudget
 from token_plan_direct_client import (
     GENERAL_LIMIT,
     PILOT_LIMIT,
@@ -100,6 +100,7 @@ def general_dispatcher(client, budget):
         try:
             state = budget.report()
             if state["pending"]:
+                budget.settled_hold(SETTLE_SECONDS)
                 posted = client.check_key(budget.verified_costs)
                 budget.void_settled_hold(SETTLE_SECONDS, posted)
                 state = budget.report()
@@ -122,7 +123,7 @@ def general_dispatcher(client, budget):
     return send
 
 
-def _snapshot(raw):
+def _snapshot(raw, keys=frozenset(("rows", "after_nano"))):
     def unique(pairs):
         if len(dict(pairs)) != len(pairs):
             raise ValueError
@@ -131,9 +132,27 @@ def _snapshot(raw):
     if len(raw) > 1_048_576:
         raise ValueError
     value = json.loads(raw, object_pairs_hook=unique, parse_float=Decimal)
-    if type(value) is not dict or set(value) != {"rows", "after_nano"}:
+    if type(value) is not dict or set(value) != keys:
         raise ValueError
     return value
+
+
+# Benign general states get explicit codes, so a monitor can retry them.
+_BENIGN = {
+    "budget_settling": "live_settling",
+    "budget_no_pending": "live_no_pending",
+    "budget_counter_lagging": "live_lagging",
+}
+
+
+def _benign(call, *args):
+    try:
+        return call(*args)
+    except BudgetError as exc:
+        code = _BENIGN.get(str(exc))
+        if code is None:
+            raise
+        raise AdapterError(code) from None
 
 
 def _wait_for_network(ip):
@@ -252,15 +271,23 @@ def run(mode, *, wait=False):
     if general and mode == "--tail":
         return budget.tail()
     if general and mode == "--void-pending":
+        _benign(budget.settled_hold, SETTLE_SECONDS)
         posted = client.check_key(budget.verified_costs)
         return budget.void_settled_hold(SETTLE_SECONDS, posted)
     if general and mode == "--reconcile":
-        snapshot = _snapshot(sys.stdin.buffer.read(1_048_577))
-        posted = client.check_key(budget.ordered_costs)
-        if posted != snapshot["after_nano"]:
-            raise AdapterError("live_balance")
+        snapshot = _snapshot(
+            sys.stdin.buffer.read(1_048_577),
+            frozenset(("rows", "after_nano", "through_sequence")),
+        )
         entries = [SpendEntry(**row) for row in snapshot["rows"]]
-        return budget.reconcile_tail(entries, posted)
+        posted = client.check_key(budget.verified_costs)
+        return _benign(
+            budget.reconcile_tail,
+            entries,
+            posted,
+            snapshot["through_sequence"],
+            snapshot["after_nano"],
+        )
     if mode == "--reconcile":
         snapshot = _snapshot(sys.stdin.buffer.read(1_048_577))
         if client.check_key(budget.ordered_costs) != snapshot["after_nano"]:
