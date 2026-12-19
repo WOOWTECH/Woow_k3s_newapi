@@ -208,7 +208,7 @@ def _details(usage, name, metrics, zero_fields):
     return details
 
 
-def _usage(prepared, usage):
+def _usage(prepared, usage, all_reasoning=False):
     _require(
         type(usage) is dict
         and usage.keys()
@@ -252,9 +252,10 @@ def _usage(prepared, usage):
         )
         cached = read
     reasoning = completion_details.get("reasoning_tokens", 0)
+    # Only an empty reply cut off at the output limit may be all reasoning.
     _require(
         reasoning + completion_details.get("text_tokens", 0) <= output
-        and reasoning < output,
+        and (reasoning < output or all_reasoning),
         "usage",
     )
 
@@ -371,16 +372,24 @@ def validate_response(
         "response_message",
     )
     content = message.get("content")
+    # A reply cut off by the caller's output limit can be all thinking. LiteLLM
+    # has billed it, so it is an empty answer, not a contract failure that would
+    # leave the ledger hold pending. Other empty answers are still refused.
+    truncated = finish == "length"
+    if content is None and truncated:
+        content = ""
     remaining = MAX_RESPONSE_BYTES - _text_size(
         content, MAX_RESPONSE_BYTES, "response_text"
     )
-    _require(bool(content.strip()), "response_text")
+    _require(truncated or bool(content.strip()), "response_text")
     for name, expected_type in _PRIVATE_MESSAGE.items():
         value = message.get(name)
         if value is not None:
             _require(type(value) is expected_type, "response_metadata")
             remaining = _private_json(value, remaining)
-    usage, expected_cost = _usage(prepared, raw_dict.get("usage"))
+    usage, expected_cost = _usage(
+        prepared, raw_dict.get("usage"), all_reasoning=truncated and not content
+    )
     _require(cost_nano == expected_cost, "cost")
     _check_response_size(raw_dict)
     return {

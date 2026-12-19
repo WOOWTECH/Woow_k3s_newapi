@@ -430,6 +430,101 @@ class ResponseTests(unittest.TestCase):
                 raw["choices"][0]["message"]["reasoning_content"] = "private-marker"
                 validate_response(prepared, raw, 188_000)
 
+    def test_thinking_only_reply_cut_off_at_the_limit_is_an_empty_answer(self):
+        # 2026-12-19 07:33 Taipei: a 48-token Opus call spent every output
+        # token on thinking. LiteLLM billed US$0.001068 and returned null text
+        # with finish_reason "length". Refusing it left the hold pending.
+        prepared = prepare_request(request(max_tokens=48))
+        for content, reasoning in ((None, 48), ("", 48), ("  \n", 47)):
+            with self.subTest(content=content):
+                raw = response(prompt=27, output=48, content=content)
+                raw["choices"][0]["finish_reason"] = "length"
+                raw["usage"]["completion_tokens_details"] = {
+                    "reasoning_tokens": reasoning,
+                    "text_tokens": 48 - reasoning,
+                }
+                message = raw["choices"][0]["message"]
+                message["reasoning_content"] = "private-marker"
+                message["thinking_blocks"] = [
+                    {"type": "thinking", "thinking": "private-marker", "signature": "s"}
+                ]
+                before = deepcopy(raw)
+                safe = validate_response(prepared, raw, 1_068_000)
+                self.assertEqual(raw, before)
+                self.assertEqual(
+                    safe["choices"],
+                    [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "" if content is None else content,
+                            },
+                            "finish_reason": "length",
+                        }
+                    ],
+                )
+                self.assertEqual(
+                    safe["usage"]["completion_tokens_details"],
+                    {"reasoning_tokens": raw["usage"]["completion_tokens_details"][
+                        "reasoning_tokens"
+                    ]},
+                )
+                self.assertNotIn("private-marker", json.dumps(safe))
+        all_thinking = response(prompt=27, output=48, content="")
+        all_thinking["choices"][0]["finish_reason"] = "length"
+        all_thinking["usage"]["completion_tokens_details"] = {"reasoning_tokens": 48}
+        self.assertEqual(
+            validate_response(prepared, all_thinking, 1_068_000)["usage"],
+            {
+                "prompt_tokens": 27,
+                "completion_tokens": 48,
+                "total_tokens": 75,
+                "completion_tokens_details": {"reasoning_tokens": 48},
+            },
+        )
+
+    def test_only_a_cut_off_reply_may_be_empty_or_all_reasoning(self):
+        prepared = prepare_request(request(max_tokens=48))
+        cases = []
+        for finish in ("stop", "content_filter"):
+            for content in (None, "", "  \n"):
+                cases.append((finish, content, 47, "response_text"))
+            # A public answer still needs at least one text token.
+            cases.append((finish, "答覆", 48, "usage"))
+        for content in (0, False, [], {}, ["答覆"], {"text": "答覆"}):
+            cases.append(("length", content, 47, "response_text"))
+        cases += [
+            ("length", "答覆", 48, "usage"),
+            ("length", "  \n", 48, "usage"),
+            ("length", None, 49, "usage"),
+            ("length", "", 49, "usage"),
+        ]
+        for finish, content, reasoning, code in cases:
+            with self.subTest(finish=finish, content=content, reasoning=reasoning):
+                raw = response(prompt=27, output=48, content=content)
+                raw["choices"][0]["finish_reason"] = finish
+                raw["usage"]["completion_tokens_details"] = {
+                    "reasoning_tokens": reasoning
+                }
+                with self.assertRaisesRegex(AdapterError, f"^{code}$"):
+                    validate_response(prepared, raw, 1_068_000)
+        cut = response(prompt=27, output=48, content=None)
+        cut["choices"][0]["finish_reason"] = "length"
+        for fields, code in (
+            ({"tool_calls": [{"id": "private-marker"}]}, "response_message"),
+            ({"refusal": "private-marker"}, "response_message"),
+            ({"reasoning_content": {"x": "private-marker"}}, "response_metadata"),
+        ):
+            raw = deepcopy(cut)
+            raw["choices"][0]["message"].update(fields)
+            with self.assertRaisesRegex(AdapterError, f"^{code}$") as error:
+                validate_response(prepared, raw, 1_068_000)
+            self.assertNotIn("private-marker", str(error.exception))
+        for cost in (1_067_999, 1_068_001):
+            with self.assertRaisesRegex(AdapterError, "^cost$"):
+                validate_response(prepared, cut, cost)
+
     def test_private_metadata_is_bounded_and_cannot_carry_tool_calls(self):
         prepared = prepare_request(request())
         cyclic = []

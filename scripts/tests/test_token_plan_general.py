@@ -561,6 +561,109 @@ class GeneralDispatch(LedgerCase):
         self.assertEqual(self.budget.report()["pending"], 1)
         self.assertEqual(self.live.complete.call_count, 1)
 
+    def cut_off(self, prepared, content=None, finish="length"):
+        # The 2026-12-19 07:33 call: 48 output tokens, all thinking, null text.
+        # LiteLLM debits the key on every successful call; the stub does too.
+        raw = {
+            "id": "chatcmpl-cut-off",
+            "object": "chat.completion",
+            "created": 1,
+            "model": OPUS,
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": finish,
+                    "message": {
+                        "role": "assistant",
+                        "content": content,
+                        "reasoning_content": "private-marker",
+                    },
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 27,
+                "completion_tokens": 48,
+                "total_tokens": 75,
+                "completion_tokens_details": {
+                    "reasoning_tokens": 48,
+                    "text_tokens": 0,
+                },
+            },
+        }
+        headers = {
+            "": "0.001068",
+            "-original": "0.001068",
+            "-input": "0.000108",
+            "-output": "0.00096",
+        }
+        wire = SimpleNamespace(_call=Mock(return_value=(raw, ("d" * 64, headers))))
+
+        def billed_check(recorded):
+            return sum(recorded()) + self.unrecorded
+
+        self.unrecorded = 1_068_000
+        self.live.check_key.side_effect = billed_check
+        return client.Client.complete(wire, prepared)
+
+    def test_a_cut_off_all_thinking_reply_is_recorded_and_serving_continues(self):
+        prepared = prepare_request(
+            {
+                "model": OPUS,
+                "max_tokens": 48,
+                "messages": [{"role": "user", "content": "fixture " * 8}],
+            }
+        )
+
+        def complete(p):
+            reply = self.cut_off(p)
+            self.unrecorded = 0  # budget.record() posts the same cost next
+            return reply
+
+        self.live.complete.side_effect = complete
+        before = self.budget.report()
+        reply = self.send("cut", prepared)
+        self.assertEqual(
+            reply["choices"],
+            [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": ""},
+                    "finish_reason": "length",
+                }
+            ],
+        )
+        self.assertNotIn("private-marker", json.dumps(reply))
+        report = self.budget.report()
+        self.assertEqual(report["pending"], 0)
+        self.assertEqual(report["verified"], before["verified"] + 1)
+        self.assertEqual(report["cost_nano"], before["cost_nano"] + 1_068_000)
+        # The next member is served at once: no settle wait, no frozen hold.
+        self.live.complete.side_effect = None
+        self.live.complete.return_value = ({"id": "ok"}, _evidence(93))
+        self.assertEqual(self.send("next", self.prepared), {"id": "ok"})
+        self.assertEqual(self.budget.report()["pending"], 0)
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_an_empty_stopped_reply_still_freezes_on_its_unexplained_debit(self):
+        prepared = prepare_request(
+            {
+                "model": OPUS,
+                "max_tokens": 48,
+                "messages": [{"role": "user", "content": "fixture " * 8}],
+            }
+        )
+        self.live.complete.side_effect = lambda p: self.cut_off(p, "", "stop")
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("empty", prepared)
+        self.assertIn("response_text", self.stderr.getvalue())
+        self.assertEqual(self.budget.report()["pending"], 1)
+        self.clock[0] += service.SETTLE_SECONDS
+        self.live.complete.side_effect = None
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("later", self.prepared)
+        self.assertEqual(self.budget.report()["pending"], 1)
+        self.assertEqual(self.live.complete.call_count, 1)
+
     def test_settled_dispatch_matches_the_pilot_contract(self):
         self.live.complete.return_value = ({"id": "ok"}, _evidence(91))
         self.assertEqual(self.send("one", self.prepared), {"id": "ok"})
