@@ -78,7 +78,13 @@ def dispatcher(client, budget):
                 )
             ):
                 raise AdapterError("live_frozen")
-            reply, receipt = client.complete(prepared)
+            try:
+                reply, receipt = client.complete(prepared)
+            except BilledRefusal as refused:
+                # This ledger has no void path: record billing that verified
+                # exactly, so a refused reply never leaves a permanent hold.
+                budget.record(request_id, refused.receipt)
+                raise
             budget.record(request_id, receipt)
             return reply
         except Exception as exc:  # noqa: BLE001  Sanitize the process boundary.

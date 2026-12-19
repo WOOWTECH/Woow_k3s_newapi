@@ -565,14 +565,17 @@ class GeneralDispatch(LedgerCase):
     # The 2026-12-19 07:33 call: 27 prompt and 48 output tokens, all thinking.
     BILLED = {"": "0.001068", "-original": "0.001068", "-input": "0.000108", "-output": "0.00096"}
 
-    def litellm(self, content=None, finish="length", reasoning=48, headers=None, **message):
+    def litellm(
+        self, content=None, finish="length", reasoning=48, headers=None, model=OPUS,
+        response_id=None, **message,
+    ):
         """Client.complete over a stub LiteLLM whose key counter it debits."""
         headers = headers or self.BILLED
         raw = {
             "id": "chatcmpl-billed",
             "object": "chat.completion",
             "created": 1,
-            "model": OPUS,
+            "model": model,
             "choices": [
                 {
                     "index": 0,
@@ -600,7 +603,8 @@ class GeneralDispatch(LedgerCase):
             # LiteLLM debits the key for every successful call, before any check.
             self.counter += int(Decimal(headers[""]) * 1_000_000_000)
             self.calls = getattr(self, "calls", 0) + 1
-            return dict(deepcopy(raw), id=f"chatcmpl-billed-{self.calls}"), ("d" * 64, headers)
+            reply_id = response_id or f"chatcmpl-billed-{self.calls}"
+            return dict(deepcopy(raw), id=reply_id), ("d" * 64, headers)
 
         return lambda prepared: client.Client.complete(SimpleNamespace(_call=call), prepared)
 
@@ -696,6 +700,50 @@ class GeneralDispatch(LedgerCase):
         self.assertEqual(self.budget.report()["pending"], 1)
         self.assertEqual(self.live.complete.call_count, 1)
 
+    def test_a_refused_reply_whose_billing_cannot_be_verified_keeps_its_hold(self):
+        # The body names another model, so the debit cannot be tied to this
+        # request: the reply is refused, nothing is recorded, and serving
+        # freezes until a person looks, even after the settle time.
+        prepared = self.counted()
+        self.live.complete.side_effect = self.litellm(
+            content="答覆", finish="stop", reasoning=0, model=SONNET
+        )
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("other-model", prepared)
+        self.assertEqual(self.stderr.getvalue(), "response_identity\n")
+        report = self.budget.report()
+        self.assertEqual(report["pending"], 1)
+        self.assertEqual(self.counter, report["cost_nano"] + 1_068_000)
+        self.clock[0] += service.SETTLE_SECONDS
+        self.live.complete.side_effect = self.served(95)
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("later", self.prepared)
+        self.live.check_key.assert_called_with(self.budget.verified_costs)
+        self.assertEqual(self.budget.report()["pending"], 1)
+        self.assertEqual(self.live.complete.call_count, 1)
+
+    def test_a_replayed_response_id_is_never_recorded_twice(self):
+        # A second reply under an id the ledger already holds is not recorded;
+        # its debit stays unexplained, so serving freezes.
+        prepared = self.counted()
+        self.live.complete.side_effect = self.litellm(
+            content="答覆", finish="stop", reasoning=0, response_id="chatcmpl-replayed"
+        )
+        self.assertEqual(self.send("first", prepared)["choices"][0]["message"]["content"], "答覆")
+        self.assertEqual(self.budget.report()["cost_nano"], self.counter)
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("second", prepared)
+        self.assertEqual(self.stderr.getvalue(), "unavailable\n")
+        report = self.budget.report()
+        self.assertEqual(report["pending"], 1)
+        self.assertEqual(self.counter, report["cost_nano"] + 1_068_000)
+        self.clock[0] += service.SETTLE_SECONDS
+        self.live.complete.side_effect = self.served(96)
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("later", self.prepared)
+        self.assertEqual(self.budget.report()["pending"], 1)
+        self.assertEqual(self.live.complete.call_count, 2)
+
     def test_settled_dispatch_matches_the_pilot_contract(self):
         self.live.complete.return_value = ({"id": "ok"}, _evidence(91))
         self.assertEqual(self.send("one", self.prepared), {"id": "ok"})
@@ -704,6 +752,53 @@ class GeneralDispatch(LedgerCase):
             self.send("two", self.prepared)
         self.assertEqual(self.live.complete.call_count, 1)
 
+
+
+class PilotDispatch(LedgerCase):
+    """The pilot dispatcher, also behind tier-general-rollback, has no void
+    path, so a refused reply must not leave a hold when billing verifies."""
+
+    BILLED = GeneralDispatch.BILLED
+    litellm = GeneralDispatch.litellm
+
+    def setUp(self):
+        super().setUp()
+        self.counter = 0
+        self.live = Mock(spec=client.Client)
+        self.live.check_key.side_effect = lambda recorded: self.counter
+        self.stderr = self.enterContext(redirect_stderr(io.StringIO()))
+        self.send = service.dispatcher(self.live, self.tier)
+        self.prepared = prepare_request(
+            {
+                "model": OPUS,
+                "max_tokens": 48,
+                "messages": [{"role": "user", "content": "fixture " * 8}],
+            }
+        )
+
+    def test_a_billed_reply_refused_for_its_text_is_recorded_not_held(self):
+        self.live.complete.side_effect = self.litellm(content="", finish="stop", reasoning=47)
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("refused", self.prepared)
+        self.assertEqual(self.stderr.getvalue(), "response_text\n")
+        report = self.tier.report()
+        self.assertEqual((report["pending"], report["verified"]), (0, 1))
+        self.assertEqual(report["cost_nano"], self.counter)
+        self.live.complete.side_effect = self.litellm(content="答覆", finish="stop", reasoning=0)
+        reply = self.send("next", self.prepared)
+        self.assertEqual(reply["choices"][0]["message"]["content"], "答覆")
+        self.assertEqual(self.tier.report()["pending"], 0)
+
+    def test_an_unverifiable_refusal_still_holds_the_pilot_ledger(self):
+        self.live.complete.side_effect = self.litellm(
+            content="答覆", finish="stop", reasoning=0, model=SONNET
+        )
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("other-model", self.prepared)
+        self.assertEqual(self.tier.report()["pending"], 1)
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("next", self.prepared)
+        self.assertEqual(self.live.complete.call_count, 1)
 
 class GeneralModes(LedgerCase):
     def setUp(self):

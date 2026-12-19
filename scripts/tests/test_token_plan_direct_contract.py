@@ -537,8 +537,9 @@ class ResponseTests(unittest.TestCase):
                     raw["usage"]["completion_tokens_details"] = details
                 safe = validate_response(prepared, raw, 1_068_000)
                 self.assertEqual(safe["choices"][0]["message"]["content"], "")
-        # Known limit: a null count is refused. LiteLLM's proxy drops None
-        # fields from usage details, and validate_cost refuses it first.
+        # Known limit: a null count is refused. validate_cost refuses it first;
+        # LiteLLM is expected to omit unknown counts rather than send null
+        # (not verified against a live response).
         raw = response(prompt=27, output=48, content=None)
         raw["choices"][0]["finish_reason"] = "length"
         raw["usage"]["completion_tokens_details"] = {"reasoning_tokens": None}
