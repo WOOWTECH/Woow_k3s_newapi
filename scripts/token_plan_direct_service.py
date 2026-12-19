@@ -23,7 +23,7 @@ from token_plan_direct_client import (
     PilotClient,
     TierPilotClient,
 )
-from token_plan_direct_contract import AdapterError
+from token_plan_direct_contract import AdapterError, BilledRefusal
 from token_plan_direct_http import make_server
 
 DAILY = 100_000_000
@@ -78,7 +78,13 @@ def dispatcher(client, budget):
                 )
             ):
                 raise AdapterError("live_frozen")
-            reply, receipt = client.complete(prepared)
+            try:
+                reply, receipt = client.complete(prepared)
+            except BilledRefusal as refused:
+                # This ledger has no void path: record billing that verified
+                # exactly, so a refused reply never leaves a permanent hold.
+                budget.record(request_id, refused.receipt)
+                raise
             budget.record(request_id, receipt)
             return reply
         except Exception as exc:  # noqa: BLE001  Sanitize the process boundary.
@@ -94,6 +100,8 @@ def general_dispatcher(client, budget):
     A failed call can leave one hold. Release it only after the settle time,
     when the key counter equals all verified costs and so never posted it.
     Until then, and after any unexplained debit, every request is refused.
+    A reply refused after billing that verified exactly is recorded first,
+    so it never leaves a hold.
     """
 
     def send(request_id, prepared):
@@ -113,7 +121,13 @@ def general_dispatcher(client, budget):
                 )
             ):
                 raise AdapterError("live_frozen")
-            reply, receipt = client.complete(prepared)
+            try:
+                reply, receipt = client.complete(prepared)
+            except BilledRefusal as refused:
+                # Billing verified exactly: record it so the hold settles and
+                # the key counter keeps matching, then refuse this reply only.
+                budget.record(request_id, refused.receipt)
+                raise
             budget.record(request_id, receipt)
             return reply
         except Exception as exc:  # noqa: BLE001  Sanitize the process boundary.

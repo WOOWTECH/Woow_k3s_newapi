@@ -64,6 +64,17 @@ class AdapterError(ValueError):
     """Fixed contract error code containing no request or response data."""
 
 
+class BilledRefusal(AdapterError):
+    """A reply refused after LiteLLM billed it, with the verified receipt.
+
+    The code is the refusal's; the receipt never appears in str() or args.
+    """
+
+    def __init__(self, code, receipt):
+        super().__init__(code)
+        self.receipt = receipt
+
+
 def _require(condition, code):
     if not condition:
         raise AdapterError(code)
@@ -208,7 +219,7 @@ def _details(usage, name, metrics, zero_fields):
     return details
 
 
-def _usage(prepared, usage):
+def _usage(prepared, usage, all_reasoning=False):
     _require(
         type(usage) is dict
         and usage.keys()
@@ -252,9 +263,11 @@ def _usage(prepared, usage):
         )
         cached = read
     reasoning = completion_details.get("reasoning_tokens", 0)
+    # In a reply, only an empty "length" answer may be all reasoning. Billing
+    # (verify_billing) accepts it always: LiteLLM caps its estimate at output.
     _require(
         reasoning + completion_details.get("text_tokens", 0) <= output
-        and reasoning < output,
+        and (reasoning < output or all_reasoning),
         "usage",
     )
 
@@ -312,6 +325,43 @@ def _check_response_size(raw):
         raise AdapterError("response_size") from None
 
 
+def _identity(prepared, raw_dict):
+    response_id = raw_dict.get("id")
+    created = raw_dict.get("created")
+    model, kind = raw_dict.get("model"), raw_dict.get("object")
+    _require(
+        type(response_id) is str
+        and len(response_id) <= 200
+        and _RESPONSE_ID.fullmatch(response_id) is not None
+        and _count(created, 0, (1 << 63) - 1)
+        and type(kind) is str
+        and kind == "chat.completion"
+        and type(model) is str
+        and model == prepared.model,
+        "response_identity",
+    )
+    return response_id, created
+
+
+def verify_billing(
+    prepared: PreparedRequest, raw_dict: dict, cost_nano: int
+) -> tuple[str, dict]:
+    """The billing half of validate_response: identity, usage and exact cost.
+
+    LiteLLM bills before the text contract runs. When only the reply is bad,
+    this half still verifies, so the caller can record the receipt and refuse
+    the reply instead of leaving the hold pending and freezing serving. The
+    reasoning/text split is a reply rule (Odoo's), not a billing rule.
+    """
+    _require(type(prepared) is PreparedRequest, "prepared_request")
+    _require(_count(cost_nano, 0, prepared.max_cost_nano), "cost")
+    _require(type(raw_dict) is dict, "response_shape")
+    response_id, _ = _identity(prepared, raw_dict)
+    usage, expected_cost = _usage(prepared, raw_dict.get("usage"), all_reasoning=True)
+    _require(cost_nano == expected_cost, "cost")
+    return response_id, usage
+
+
 def validate_response(
     prepared: PreparedRequest, raw_dict: dict, cost_nano: int
 ) -> dict:
@@ -334,20 +384,7 @@ def validate_response(
         "response_shape",
     )
     _metadata(raw_dict, _METADATA | {"system_fingerprint"})
-    response_id = raw_dict.get("id")
-    created = raw_dict.get("created")
-    model, kind = raw_dict.get("model"), raw_dict.get("object")
-    _require(
-        type(response_id) is str
-        and len(response_id) <= 200
-        and _RESPONSE_ID.fullmatch(response_id) is not None
-        and _count(created, 0, (1 << 63) - 1)
-        and type(kind) is str
-        and kind == "chat.completion"
-        and type(model) is str
-        and model == prepared.model,
-        "response_identity",
-    )
+    response_id, created = _identity(prepared, raw_dict)
     choices = raw_dict.get("choices")
     _require(type(choices) is list and len(choices) == 1, "response_choice")
     choice = choices[0]
@@ -371,16 +408,24 @@ def validate_response(
         "response_message",
     )
     content = message.get("content")
+    # finish_reason "length" (normally the caller's output limit) can come with
+    # no text at all: every output token was thinking. LiteLLM billed it, so it
+    # is an empty answer rather than a refusal. Other empty answers are refused.
+    truncated = finish == "length"
+    if content is None and truncated:
+        content = ""
     remaining = MAX_RESPONSE_BYTES - _text_size(
         content, MAX_RESPONSE_BYTES, "response_text"
     )
-    _require(bool(content.strip()), "response_text")
+    _require(truncated or bool(content.strip()), "response_text")
     for name, expected_type in _PRIVATE_MESSAGE.items():
         value = message.get(name)
         if value is not None:
             _require(type(value) is expected_type, "response_metadata")
             remaining = _private_json(value, remaining)
-    usage, expected_cost = _usage(prepared, raw_dict.get("usage"))
+    usage, expected_cost = _usage(
+        prepared, raw_dict.get("usage"), all_reasoning=truncated and not content
+    )
     _require(cost_nano == expected_cost, "cost")
     _check_response_size(raw_dict)
     return {
