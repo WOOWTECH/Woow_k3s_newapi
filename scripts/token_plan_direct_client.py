@@ -18,7 +18,13 @@ from time import monotonic
 
 import token_plan_direct_wire as http
 from token_plan_direct_audit import ResponseEvidence
-from token_plan_direct_contract import AdapterError, PreparedRequest, validate_response
+from token_plan_direct_contract import (
+    AdapterError,
+    BilledRefusal,
+    PreparedRequest,
+    validate_response,
+    verify_billing,
+)
 from token_plan_direct_price import DEPLOYMENTS, validate_cost
 
 _SERVICE_IP_DIGEST = "c7053e7122069db3e29da8f440ec2b14de0e427ea4afe077af1a3da79a7a2f22"
@@ -315,23 +321,36 @@ class Client:
             http._encode(prepared.payload()), prepared.model
         )
         cost = validate_cost(prepared.model, raw.get("usage"), headers)
-        reply = validate_response(prepared, raw, cost)
-        usage = reply["usage"]
-        evidence = ResponseEvidence(
-            request_id_sha256=sha256(reply["id"].encode("ascii")).hexdigest(),
-            model=prepared.model,
-            provider="anthropic",
-            deployment_id_sha256=deployment,
-            input_tokens=usage["prompt_tokens"],
-            output_tokens=usage["completion_tokens"],
-            cost_nano=cost,
-            non_billed=cost == 0,
-            full_json=True,
-            stream=False,
-            retries=0,
-            fallbacks=0,
-        )
-        return reply, evidence
+        try:
+            reply = validate_response(prepared, raw, cost)
+        except AdapterError as refused:
+            # LiteLLM already billed. If the billing half verifies, hand back
+            # the receipt with the refusal so the dispatcher can record it.
+            try:
+                response_id, usage = verify_billing(prepared, raw, cost)
+            except AdapterError:
+                raise refused from None
+            receipt = _receipt(prepared, response_id, usage, cost, deployment)
+            raise BilledRefusal(str(refused), receipt) from None
+        receipt = _receipt(prepared, reply["id"], reply["usage"], cost, deployment)
+        return reply, receipt
+
+
+def _receipt(prepared, response_id, usage, cost, deployment):
+    return ResponseEvidence(
+        request_id_sha256=sha256(response_id.encode("ascii")).hexdigest(),
+        model=prepared.model,
+        provider="anthropic",
+        deployment_id_sha256=deployment,
+        input_tokens=usage["prompt_tokens"],
+        output_tokens=usage["completion_tokens"],
+        cost_nano=cost,
+        non_billed=cost == 0,
+        full_json=True,
+        stream=False,
+        retries=0,
+        fallbacks=0,
+    )
 
 
 PILOT_ALIAS = "woow-token-plan-native-prod-lite-1217"

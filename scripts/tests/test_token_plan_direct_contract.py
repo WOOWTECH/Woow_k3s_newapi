@@ -14,9 +14,11 @@ from token_plan_direct_contract import (
     MAX_REQUEST_BYTES,
     MAX_RESPONSE_BYTES,
     AdapterError,
+    BilledRefusal,
     PreparedRequest,
     prepare_request,
     validate_response,
+    verify_billing,
 )
 
 OPUS = "woowtech-ai-claude-opus-5-5"
@@ -524,6 +526,92 @@ class ResponseTests(unittest.TestCase):
         for cost in (1_067_999, 1_068_001):
             with self.assertRaisesRegex(AdapterError, "^cost$"):
                 validate_response(prepared, cut, cost)
+
+    def test_cut_off_reply_usage_details_may_be_absent_or_split(self):
+        prepared = prepare_request(request(max_tokens=48))
+        for details in (None, {}, {"reasoning_tokens": 40, "text_tokens": 8}):
+            with self.subTest(details=details):
+                raw = response(prompt=27, output=48, content=None)
+                raw["choices"][0]["finish_reason"] = "length"
+                if details is not None:
+                    raw["usage"]["completion_tokens_details"] = details
+                safe = validate_response(prepared, raw, 1_068_000)
+                self.assertEqual(safe["choices"][0]["message"]["content"], "")
+        # Known limit: a null count is refused. LiteLLM's proxy drops None
+        # fields from usage details, and validate_cost refuses it first.
+        raw = response(prompt=27, output=48, content=None)
+        raw["choices"][0]["finish_reason"] = "length"
+        raw["usage"]["completion_tokens_details"] = {"reasoning_tokens": None}
+        with self.assertRaisesRegex(AdapterError, "^usage$"):
+            validate_response(prepared, raw, 1_068_000)
+
+    def test_billing_half_verifies_replies_the_text_contract_refuses(self):
+        prepared = prepare_request(request(max_tokens=48))
+        refused = []
+        for finish, content, reasoning, extra in (
+            ("stop", "", 47, {}),
+            ("content_filter", None, 0, {}),
+            ("stop", "答覆", 48, {}),
+            ("stop", "答覆", 47, {"tool_calls": [{"id": "private-marker"}]}),
+            ("stop", "答覆", 47, {"reasoning_content": {"x": "private-marker"}}),
+            ("stop", "答覆", 47, {"provider_specific_fields": {"c": float("nan")}}),
+        ):
+            raw = response(prompt=27, output=48, content=content)
+            raw["choices"][0]["finish_reason"] = finish
+            raw["choices"][0]["message"].update(extra)
+            raw["usage"]["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+            refused.append(raw)
+        unknown_key = response(prompt=27, output=48)
+        unknown_key["new_litellm_field"] = "private-marker"
+        refused.append(unknown_key)
+        for raw in refused:
+            with self.subTest(raw=raw["choices"][0]):
+                with self.assertRaises(AdapterError):
+                    validate_response(prepared, raw, 1_068_000)
+                before = deepcopy(raw)
+                response_id, usage = verify_billing(prepared, raw, 1_068_000)
+                self.assertEqual(raw, before)
+                self.assertEqual(response_id, "chatcmpl-offline")
+                self.assertEqual(
+                    {k: usage[k] for k in ("prompt_tokens", "completion_tokens")},
+                    {"prompt_tokens": 27, "completion_tokens": 48},
+                )
+                self.assertNotIn("private-marker", json.dumps(usage))
+
+    def test_billing_half_refuses_what_it_cannot_verify(self):
+        prepared = prepare_request(request(max_tokens=48))
+        good = response(prompt=27, output=48, content="")
+        cases = [
+            (good, 1_067_999, "cost"),
+            (good, prepared.max_cost_nano + 1, "cost"),
+            (response(SONNET, prompt=27, output=48), 1_068_000, "response_identity"),
+            (response(prompt=27, output=48, id="has space"), 1_068_000, "response_identity"),
+            (response(prompt=27, output=48, object="chat.completion.chunk"), 1_068_000,
+             "response_identity"),
+            (response(prompt=27, output=49), 1_088_000, "usage"),
+            (response(prompt=27, output=48, usage={"prompt_tokens": 27}), 1_068_000, "usage"),
+            ([], 1_068_000, "response_shape"),
+        ]
+        over = response(prompt=27, output=48, content="")
+        over["usage"]["completion_tokens_details"] = {"reasoning_tokens": 49}
+        cases.append((over, 1_068_000, "usage"))
+        written = response(prompt=27, output=48, content="")
+        written["usage"]["cache_creation_input_tokens"] = 1
+        cases.append((written, 1_068_000, "usage"))
+        for raw, cost, code in cases:
+            with self.subTest(code=code, cost=cost), self.assertRaisesRegex(
+                AdapterError, f"^{code}$"
+            ):
+                verify_billing(prepared, raw, cost)
+        with self.assertRaisesRegex(AdapterError, "^prepared_request$"):
+            verify_billing(None, good, 1_068_000)
+
+    def test_billed_refusal_keeps_the_code_and_hides_the_receipt(self):
+        receipt = object()
+        error = BilledRefusal("response_text", receipt)
+        self.assertIsInstance(error, AdapterError)
+        self.assertEqual((str(error), error.args), ("response_text", ("response_text",)))
+        self.assertIs(error.receipt, receipt)
 
     def test_private_metadata_is_bounded_and_cannot_carry_tool_calls(self):
         prepared = prepare_request(request())

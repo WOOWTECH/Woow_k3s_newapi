@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -561,11 +562,14 @@ class GeneralDispatch(LedgerCase):
         self.assertEqual(self.budget.report()["pending"], 1)
         self.assertEqual(self.live.complete.call_count, 1)
 
-    def cut_off(self, prepared, content=None, finish="length"):
-        # The 2026-12-19 07:33 call: 48 output tokens, all thinking, null text.
-        # LiteLLM debits the key on every successful call; the stub does too.
+    # The 2026-12-19 07:33 call: 27 prompt and 48 output tokens, all thinking.
+    BILLED = {"": "0.001068", "-original": "0.001068", "-input": "0.000108", "-output": "0.00096"}
+
+    def litellm(self, content=None, finish="length", reasoning=48, headers=None, **message):
+        """Client.complete over a stub LiteLLM whose key counter it debits."""
+        headers = headers or self.BILLED
         raw = {
-            "id": "chatcmpl-cut-off",
+            "id": "chatcmpl-billed",
             "object": "chat.completion",
             "created": 1,
             "model": OPUS,
@@ -577,6 +581,7 @@ class GeneralDispatch(LedgerCase):
                         "role": "assistant",
                         "content": content,
                         "reasoning_content": "private-marker",
+                        **message,
                     },
                 }
             ],
@@ -585,28 +590,32 @@ class GeneralDispatch(LedgerCase):
                 "completion_tokens": 48,
                 "total_tokens": 75,
                 "completion_tokens_details": {
-                    "reasoning_tokens": 48,
-                    "text_tokens": 0,
+                    "reasoning_tokens": reasoning,
+                    "text_tokens": 48 - reasoning,
                 },
             },
         }
-        headers = {
-            "": "0.001068",
-            "-original": "0.001068",
-            "-input": "0.000108",
-            "-output": "0.00096",
-        }
-        wire = SimpleNamespace(_call=Mock(return_value=(raw, ("d" * 64, headers))))
 
-        def billed_check(recorded):
-            return sum(recorded()) + self.unrecorded
+        def call(body, model):
+            # LiteLLM debits the key for every successful call, before any check.
+            self.counter += int(Decimal(headers[""]) * 1_000_000_000)
+            self.calls = getattr(self, "calls", 0) + 1
+            return dict(deepcopy(raw), id=f"chatcmpl-billed-{self.calls}"), ("d" * 64, headers)
 
-        self.unrecorded = 1_068_000
-        self.live.check_key.side_effect = billed_check
-        return client.Client.complete(wire, prepared)
+        return lambda prepared: client.Client.complete(SimpleNamespace(_call=call), prepared)
 
-    def test_a_cut_off_all_thinking_reply_is_recorded_and_serving_continues(self):
-        prepared = prepare_request(
+    def served(self, n):
+        def complete(prepared):
+            self.counter += 168000
+            return {"id": f"ok-{n}"}, _evidence(n)
+
+        return complete
+
+    def counted(self):
+        # The key counter is LiteLLM's own total, independent of the ledger.
+        self.counter = sum(self.budget.ordered_costs())
+        self.live.check_key.side_effect = lambda recorded: self.counter
+        return prepare_request(
             {
                 "model": OPUS,
                 "max_tokens": 48,
@@ -614,12 +623,9 @@ class GeneralDispatch(LedgerCase):
             }
         )
 
-        def complete(p):
-            reply = self.cut_off(p)
-            self.unrecorded = 0  # budget.record() posts the same cost next
-            return reply
-
-        self.live.complete.side_effect = complete
+    def test_a_cut_off_all_thinking_reply_is_recorded_and_serving_continues(self):
+        prepared = self.counted()
+        self.live.complete.side_effect = self.litellm()
         before = self.budget.report()
         reply = self.send("cut", prepared)
         self.assertEqual(
@@ -637,30 +643,56 @@ class GeneralDispatch(LedgerCase):
         self.assertEqual(report["pending"], 0)
         self.assertEqual(report["verified"], before["verified"] + 1)
         self.assertEqual(report["cost_nano"], before["cost_nano"] + 1_068_000)
+        self.assertEqual(report["cost_nano"], self.counter)
         # The next member is served at once: no settle wait, no frozen hold.
-        self.live.complete.side_effect = None
-        self.live.complete.return_value = ({"id": "ok"}, _evidence(93))
-        self.assertEqual(self.send("next", self.prepared), {"id": "ok"})
+        self.live.complete.side_effect = self.served(93)
+        self.assertEqual(self.send("next", self.prepared), {"id": "ok-93"})
         self.assertEqual(self.budget.report()["pending"], 0)
         self.assertEqual(self.stderr.getvalue(), "")
 
-    def test_an_empty_stopped_reply_still_freezes_on_its_unexplained_debit(self):
-        prepared = prepare_request(
-            {
-                "model": OPUS,
-                "max_tokens": 48,
-                "messages": [{"role": "user", "content": "fixture " * 8}],
-            }
+    def test_a_billed_reply_refused_for_its_text_is_recorded_and_serving_continues(self):
+        prepared = self.counted()
+        cases = (
+            ("response_text", dict(content="", finish="stop", reasoning=47)),
+            ("response_text", dict(content=None, finish="content_filter", reasoning=0)),
+            # LiteLLM caps an estimated reasoning count at the output count.
+            ("usage", dict(content="答覆", finish="stop", reasoning=48)),
+            ("response_message", dict(content="答覆", reasoning=47, tool_calls=[{"id": "x"}])),
         )
-        self.live.complete.side_effect = lambda p: self.cut_off(p, "", "stop")
+        for n, (code, shape) in enumerate(cases, 100):
+            with self.subTest(code=code, shape=shape):
+                before = self.budget.report()
+                self.live.complete.side_effect = self.litellm(**shape)
+                self.stderr.truncate(0)
+                self.stderr.seek(0)
+                with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+                    self.send(f"refused-{n}", prepared)
+                self.assertEqual(self.stderr.getvalue(), code + "\n")
+                report = self.budget.report()
+                self.assertEqual(report["pending"], 0)
+                self.assertEqual(report["verified"], before["verified"] + 1)
+                self.assertEqual(report["cost_nano"], before["cost_nano"] + 1_068_000)
+                self.assertEqual(report["cost_nano"], self.counter)
+                self.live.complete.side_effect = self.served(n)
+                self.assertEqual(self.send(f"next-{n}", self.prepared), {"id": f"ok-{n}"})
+
+    def test_a_debit_the_bridge_cannot_verify_still_freezes_serving(self):
+        # Known limit: when billing itself does not verify (here LiteLLM's total
+        # disagrees with its own parts), the hold stays until a person looks.
+        prepared = self.counted()
+        self.live.complete.side_effect = self.litellm(
+            content="", finish="stop", headers=dict(self.BILLED, **{"": "0.002"})
+        )
         with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
-            self.send("empty", prepared)
-        self.assertIn("response_text", self.stderr.getvalue())
+            self.send("unverified", prepared)
+        self.assertIn("direct_charge", self.stderr.getvalue())
         self.assertEqual(self.budget.report()["pending"], 1)
         self.clock[0] += service.SETTLE_SECONDS
-        self.live.complete.side_effect = None
+        self.live.complete.side_effect = self.served(94)
         with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
             self.send("later", self.prepared)
+        # The settle gate passed; the counter check is what refused.
+        self.live.check_key.assert_called_with(self.budget.verified_costs)
         self.assertEqual(self.budget.report()["pending"], 1)
         self.assertEqual(self.live.complete.call_count, 1)
 
