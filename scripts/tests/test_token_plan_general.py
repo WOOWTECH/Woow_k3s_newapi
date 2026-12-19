@@ -744,6 +744,25 @@ class GeneralDispatch(LedgerCase):
         self.assertEqual(self.budget.report()["pending"], 1)
         self.assertEqual(self.live.complete.call_count, 2)
 
+    def test_a_billed_refusal_under_a_replayed_id_keeps_its_hold(self):
+        # The refused reply's billing verifies, but its id is already in the
+        # ledger: recording it fails inside the refusal handler, so the hold
+        # stays and serving freezes.
+        prepared = self.counted()
+        self.live.complete.side_effect = self.litellm(
+            content="答覆", finish="stop", reasoning=0, response_id="chatcmpl-replayed"
+        )
+        self.send("first", prepared)
+        self.live.complete.side_effect = self.litellm(
+            content="", finish="stop", reasoning=47, response_id="chatcmpl-replayed"
+        )
+        with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
+            self.send("second", prepared)
+        self.assertEqual(self.stderr.getvalue(), "unavailable\n")
+        report = self.budget.report()
+        self.assertEqual(report["pending"], 1)
+        self.assertEqual(self.counter, report["cost_nano"] + 1_068_000)
+
     def test_settled_dispatch_matches_the_pilot_contract(self):
         self.live.complete.return_value = ({"id": "ok"}, _evidence(91))
         self.assertEqual(self.send("one", self.prepared), {"id": "ok"})
@@ -751,7 +770,6 @@ class GeneralDispatch(LedgerCase):
         with self.assertRaises(AdapterError):
             self.send("two", self.prepared)
         self.assertEqual(self.live.complete.call_count, 1)
-
 
 
 class PilotDispatch(LedgerCase):
@@ -799,6 +817,7 @@ class PilotDispatch(LedgerCase):
         with self.assertRaisesRegex(AdapterError, "^live_rejected$"):
             self.send("next", self.prepared)
         self.assertEqual(self.live.complete.call_count, 1)
+
 
 class GeneralModes(LedgerCase):
     def setUp(self):
