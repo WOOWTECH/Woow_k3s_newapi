@@ -61,13 +61,16 @@ SETTLE = {
     "zero_image_modality",
 }
 # LiteLLM billed exactly, only the reply is refused: the ledger records it.
-BILLED_REFUSAL = {"recitation": "response_choice"}
-# Billing itself does not verify: the hold stays pending (fail closed).
-HOLD = {
+BILLED_REFUSAL = {
+    "recitation": "response_choice",
+    # Owner 2026-12-22: Gemini prompt-only billing (completion 0) is recorded.
     "safety_candidate": "response_choice",
     "prompt_blocked": "response_choice",
     "empty_candidates": "response_choice",
     "no_candidates_key": "response_choice",
+}
+# Billing itself does not verify: the hold stays pending (fail closed).
+HOLD = {
     # LiteLLM prices these modality splits as separate binary64 terms, so the
     # tariff replay over the text totals already fails before the usage rule.
     "image_prompt_modality": "direct_charge",

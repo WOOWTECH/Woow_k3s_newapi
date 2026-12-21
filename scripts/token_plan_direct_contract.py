@@ -225,7 +225,7 @@ def _details(usage, name, metrics, zero_fields):
     return details
 
 
-def _usage(prepared, usage, all_reasoning=False):
+def _usage(prepared, usage, all_reasoning=False, prompt_only=False):
     if prepared.model == _GEMINI:
         usage = _vertex_usage(usage)
     _require(
@@ -244,7 +244,7 @@ def _usage(prepared, usage, all_reasoning=False):
     total = usage.get("total_tokens")
     _require(
         _count(prompt, 1, MAX_CONTEXT)
-        and _count(output, 1, prepared.max_output)
+        and _count(output, 0 if prompt_only else 1, prepared.max_output)
         and _count(total, 1, MAX_CONTEXT)
         and total == prompt + output,
         "usage",
@@ -440,12 +440,30 @@ def verify_billing(
     this half still verifies, so the caller can record the receipt and refuse
     the reply instead of leaving the hold pending and freezing serving. The
     reasoning/text split is a reply rule (Odoo's), not a billing rule.
+
+    Gemini only: a reply with no output at all (SAFETY, a blocked prompt, no
+    candidates, an empty answer) still bills its prompt. Its billing verifies
+    when completion and reasoning are 0 and the exact cost is the prompt-only
+    cost, so it is recorded and refused instead of freezing every member.
+    validate_response never settles it. Claude keeps completion >= 1.
     """
     _require(type(prepared) is PreparedRequest, "prepared_request")
     _require(_count(cost_nano, 0, prepared.max_cost_nano), "cost")
     _require(type(raw_dict) is dict, "response_shape")
     response_id, _ = _identity(prepared, raw_dict)
-    usage, expected_cost = _usage(prepared, raw_dict.get("usage"), all_reasoning=True)
+    gemini = prepared.model == _GEMINI
+    usage, expected_cost = _usage(
+        prepared, raw_dict.get("usage"), all_reasoning=True, prompt_only=gemini
+    )
+    if usage["completion_tokens"] == 0:
+        details = usage.get("completion_tokens_details", {})
+        _require(
+            gemini
+            and details.get("reasoning_tokens", 0) == 0
+            and details.get("text_tokens", 0) == 0
+            and expected_cost > 0,
+            "usage",
+        )
     _require(cost_nano == expected_cost, "cost")
     return response_id, usage
 
