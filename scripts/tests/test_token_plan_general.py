@@ -30,7 +30,13 @@ KEY = "sk-synthetic-general-members-1219"
 NOW = datetime.now(timezone.utc)
 CLOSE = int(NOW.timestamp()) + 60 * 86400
 TIERS, GENERAL = 50_000_000_000, 100_000_000_000
-CONFIG = dict(ip=IP, peer="10.42.2.2", close=CLOSE, profile="tier-general")
+CONFIG = dict(
+    ip=IP,
+    sources="10.42.0.0/16",
+    ingress_policy="c" * 64,
+    close=CLOSE,
+    profile="tier-general",
+)
 ROLLBACK = dict(
     CONFIG, profile="tier-general-rollback", close=int(NOW.timestamp()) + 86400
 )
@@ -371,7 +377,7 @@ class GeneralRebind(LedgerCase):
             "mock-app": "2dab13f9117b0f23c7bfcc53a11b4673a28d4c036760cc35608d80560f7c5d3f",
         }
         with patch.object(deploy, "_hash", side_effect=lambda s: pins.get(s, hashes(s))):
-            args = (CONFIG["peer"], IP, "mock-ws", "mock-app")
+            args = (IP, "mock-ws", "mock-app")
             tier = deploy.render_tier_pilot(*args, close=CLOSE)
             new = deploy.render_general(*args, close=CLOSE)
             back = deploy.render_general(*args, close=CLOSE, reverse=True)
@@ -382,10 +388,17 @@ class GeneralRebind(LedgerCase):
                 deploy.render_general(*args, close=CLOSE, reverse=1)
         self.assertEqual(new[:4], tier[:4])
         self.assertEqual(new[7], tier[7])
-        self.assertEqual(json.loads(new[4]["data"]["config.json"]), CONFIG)
+        self.assertEqual(
+            json.loads(new[4]["data"]["config.json"]),
+            dict(CONFIG, ingress_policy=deploy.ingress_policy_digest(new[0])),
+        )
         self.assertEqual(
             json.loads(back[4]["data"]["config.json"]),
-            dict(CONFIG, profile="tier-general-rollback"),
+            dict(
+                CONFIG,
+                profile="tier-general-rollback",
+                ingress_policy=deploy.ingress_policy_digest(back[0]),
+            ),
         )
         self.assertNotEqual(new[4]["metadata"]["name"], tier[4]["metadata"]["name"])
         self.assertEqual(new[5]["metadata"]["name"], "token-plan-direct-pilot-rebind")

@@ -1,7 +1,10 @@
 """HTTP transport for the private LiteLLM bridge.
 
 Deploy on the isolated network, behind the relay that overwrites
-X-Token-Plan-Request-Id. The dispatcher owns upstream deadlines, durable
+X-Token-Plan-Request-Id. The caller is identified by the namespace
+NetworkPolicy, which admits only the relay pods by label, and by the channel
+bearer. Pod addresses are not pinned: a recreated relay pod gets a new IP. The
+listener only refuses sources outside the cluster pod network. The dispatcher owns upstream deadlines, durable
 admission and replay protection across listener restarts. The listener
 never retries dispatch and retains request IDs for its own lifetime.
 """
@@ -12,7 +15,7 @@ import re
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 from socketserver import TCPServer
 
 from token_plan_direct_contract import (
@@ -25,6 +28,8 @@ from token_plan_direct_contract import (
 
 PATH = "/v1/chat/completions"
 REQUEST_ID_HEADER = "X-Token-Plan-Request-Id"
+# k3s cluster-cidr. Every pod address, never a node, Service or external one.
+POD_NETWORK = "10.42.0.0/16"
 IO_TIMEOUT = 5
 _HEADER_CAP = 8192
 _REQUEST_LINE = re.compile(rb"[A-Z]+ [!-~]+ HTTP/1\.[01]\r\n")
@@ -52,18 +57,24 @@ class _StagingServer(HTTPServer):
 
 
 def make_server(
-    peer: str,
+    sources: str,
     channel_token: str,
     dispatch: Callable[[str, PreparedRequest], dict],
     port: int = 8080,
 ) -> HTTPServer:
-    """Bind the single-threaded staging listener. The caller serves and closes it."""
+    """Bind the single-threaded staging listener. The caller serves and closes it.
+
+    sources must be exactly the pod network. Any narrower range would pin pod
+    addresses again; any wider one would admit node or external sources.
+    """
     try:
-        if type(peer) is not str:
+        if type(sources) is not str:
             raise ValueError
-        peer = str(IPv4Address(peer))
+        network = IPv4Network(sources, strict=True)
+        if network != IPv4Network(POD_NETWORK) or sources != POD_NETWORK:
+            raise ValueError
     except ValueError:
-        raise ValueError("invalid staging peer") from None
+        raise ValueError("invalid staging sources") from None
     if type(channel_token) is not str or not _TOKEN.fullmatch(channel_token):
         raise ValueError("invalid staging channel token")
     if not callable(dispatch) or type(port) is not int or not 0 <= port <= 65535:
@@ -149,7 +160,13 @@ def make_server(
         def _inputs(self):
             if self.raw_requestline.split(b" ")[1] != PATH.encode("ascii"):
                 raise _Rejected(404, "route")
-            if self.client_address[0] != peer:
+            try:
+                if type(self.client_address[0]) is not str:
+                    raise ValueError
+                source = IPv4Address(self.client_address[0])
+            except ValueError:
+                raise _Rejected(403, "peer") from None
+            if source not in network:
                 raise _Rejected(403, "peer")
             hosts = self.headers.get_all("Host", [])
             if (

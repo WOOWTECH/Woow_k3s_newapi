@@ -24,7 +24,7 @@ from token_plan_direct_client import (
     TierPilotClient,
 )
 from token_plan_direct_contract import AdapterError, BilledRefusal
-from token_plan_direct_http import make_server
+from token_plan_direct_http import POD_NETWORK, make_server
 
 DAILY = 100_000_000
 LIFETIME = 100_000_000
@@ -209,11 +209,28 @@ def _private_ledger():
             os.close(fd)
 
 
+_INGRESS = ("sources", "ingress_policy")
+
+
+def _ingress(config):
+    # The caller is identified by the NetworkPolicy digested at render time
+    # plus the channel bearer, not by a pod address. Without both fields, or
+    # with any source range other than the pod network, nothing is served.
+    if not (
+        config["sources"] == POD_NETWORK
+        and type(config["ingress_policy"]) is str
+        and re.fullmatch(r"[0-9a-f]{64}", config["ingress_policy"])
+    ):
+        raise AdapterError("live_ingress")
+
+
 def runtime(config, key):
     """The profile is in the immutable release, never in a member request."""
-    if type(config) is dict and set(config) == {"ip", "peer"}:
+    if type(config) is dict and set(config) == {"ip", *_INGRESS}:
+        _ingress(config)
         return Client(config["ip"], key, ALIAS), DAILY, LIFETIME
-    if type(config) is dict and set(config) == {"ip", "peer", "profile", "close"}:
+    if type(config) is dict and set(config) == {"ip", *_INGRESS, "profile", "close"}:
+        _ingress(config)
         if config["profile"] == "lite-pilot":
             return (
                 PilotClient(config["ip"], key, config["close"]),
@@ -320,7 +337,7 @@ def run(mode, *, wait=False):
     with (DIRECTORY / "writer.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with make_server(
-            config["peer"],
+            config["sources"],
             (SECRETS / "bearer").read_text("ascii"),
             (general_dispatcher if general else dispatcher)(client, budget),
         ) as server:

@@ -5,7 +5,7 @@
 ## 路徑與責任
 
 1. Odoo 驗證登入會員、方案權益和金鑰，按模型先保留額度。會員只持有方案鍵。代理的 TLS 憑證必須通過主機名稱與 CA 驗證。
-2. 獨立 New API 通道限定兩個別名，透過內網呼叫私有服務。代理須覆寫外部請求 ID。只允許指定來源，服務另驗證通道憑證。
+2. 獨立 New API 通道限定兩個別名，透過內網呼叫私有服務。代理須覆寫外部請求 ID。來源身分靠兩層：計費橋的 NetworkPolicy 只放同 namespace、帶中繼主程式標籤的 Pod 連 8080，服務再逐位元比對通道憑證。服務不比對中繼 Pod 的 IP（主程式重建換 IP 不必重綁），只拒絕叢集 Pod 網段 `10.42.0.0/16` 以外的來源。
 3. 私有服務僅接受文字聊天，最多 8,192 個上下文 token，輸出上限 1,024。送出前將保留額度與請求識別摘要寫入專屬 SQLite 帳本。串流、工具、變更路由、重送與自動備援均不開放。
 4. 連線只指向 Woowtech LiteLLM。允許的模型群組為 `woowtech-ai-claude-opus-5-5` 與 `woowtech-ai-claude-sonnet-5-5`。先以 MCP 查核原生 Anthropic 模型、部署摘要與無覆寫設定，再核對每次回應的群組、實際模型、部署及重試和備援次數。不使用 OpenRouter。每次異動部署需要重新驗收。
 5. 只回傳白名單欄位，隱藏推理內容與廠商內部欄位。快取建立明細若出現，只接受五分鐘與一小時兩欄皆為整數零。非零寫入或未知費率中止交易。LiteLLM 成本按十億分之一美元核對。浮點尾差只接受可由分項重現的值。
@@ -13,8 +13,8 @@
 
 ## 操作與回退
 
-- `scripts/token_plan_direct_deploy.py` 預設產生 staging 物件。先驗證 namespace、既有中繼與目標服務身分、NetworkPolicy、來源 Pod 位址及兩個可放置的磁碟。新增帳本需要 128 MiB PVC，兩份實體副本合計 256 MiB。逐一建立，使用不可變程式與獨立掛載的 Secret。Secret 只能 create 或 replace。
-- staging 專用鍵限制兩模型、每日與總額各 US$0.10、期限一天、每分鐘 6 次及 16,384 個 token。全新零餘額才可執行一次 `--initialize`。等它成功結束並卸載後才啟動單一 `--serve`。重啟必須重用原帳本。來源 Pod 或服務身分變更時停用路由並重新驗證。
+- `scripts/token_plan_direct_deploy.py` 預設產生 staging 物件。先驗證 namespace、既有中繼與目標服務身分、NetworkPolicy 及兩個可放置的磁碟。產生時若計費橋的入站規則不是「只允許同 namespace 中繼主程式 Pod 連 8080」就拒絕產生；規則內容的 SHA-256 寫進 `config.json` 的 `ingress_policy`，部署後以 `ingress_policy_digest()` 對照叢集讀回的物件。`config.json` 缺 `sources`／`ingress_policy` 或值不符時，服務一律不啟動（`live_ingress`／`live_profile`）。新增帳本需要 128 MiB PVC，兩份實體副本合計 256 MiB。逐一建立，使用不可變程式與獨立掛載的 Secret。Secret 只能 create 或 replace。
+- staging 專用鍵限制兩模型、每日與總額各 US$0.10、期限一天、每分鐘 6 次及 16,384 個 token。全新零餘額才可執行一次 `--initialize`。等它成功結束並卸載後才啟動單一 `--serve`。重啟必須重用原帳本。中繼主程式重建不需重綁；NetworkPolicy、中繼標籤或 LiteLLM 服務身分變更時停用路由並重新驗證。上游仍只連 `ip` 指定、以 SHA-256 釘住的 LiteLLM Service ClusterIP（Service 不重建就不會變）。
 - 維運以 `--report` 讀取彙總，以 `--reconcile` 從標準輸入接收完整 `rows` 和整數 `after_nano`。每列符合 `SpendEntry`，由專用鍵的 MCP 查詢取得，禁止帶入原始內容、API 金鑰或請求識別碼。任一漏列、重複、路由、數量或金額不合均不得銷帳。
 - 未知結果立即停用該鍵與通道，保留原帳本，不重送。逐筆比對 Odoo、New API、LiteLLM。確認會員未收到可用回覆時，以原請求的 Odoo 釋放操作退還保留額，獨立記錄內部費用，保持異常帳本隔離。不可把失敗請求當作成功推論。
 - 回退先停購與續購，保留已付權益，若推論有風險再停用專用通道、撤銷金鑰、停止單一寫入者。保留發票、帳本及異常證據。復原先在停購狀態驗證。未經核准不得將測試金鑰、費率或帳本轉作正式使用。
