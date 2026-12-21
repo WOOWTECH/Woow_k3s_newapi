@@ -916,8 +916,16 @@ class GeneralModes(LedgerCase):
         self.assertEqual(service.run("--void-pending")["pending"], 0)
 
     def test_serving_uses_the_recovering_dispatcher(self):
+        # A real k3s pod default gateway: 10.42.3.1, stored little-endian.
+        routes = SimpleNamespace(
+            read_text=lambda _: (
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+                "eth0\t00000000\t01032A0A\t0003\t0\t0\t0\t00000000\n"
+            )
+        )
         with (
             patch.object(service, "_private_ledger"),
+            patch.object(service, "ROUTES", routes),
             patch.object(service, "make_server") as server,
         ):
             service.run("--serve")

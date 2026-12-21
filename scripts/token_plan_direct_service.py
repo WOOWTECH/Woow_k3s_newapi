@@ -24,12 +24,13 @@ from token_plan_direct_client import (
     TierPilotClient,
 )
 from token_plan_direct_contract import AdapterError, BilledRefusal
-from token_plan_direct_http import POD_NETWORK, make_server
+from token_plan_direct_http import POD_NETWORK, make_server, verify_node_gateway
 
 DAILY = 100_000_000
 LIFETIME = 100_000_000
 DIRECTORY = Path("/data/ledger")
 SECRETS = Path("/run/auth")
+ROUTES = Path("/proc/net/route")
 ALIAS = "woow-token-plan-pair-member-1217"
 # LiteLLM 1.104 batches key increments every 10 seconds by default. A failed
 # general dispatch must stay held well past that before its hold is released.
@@ -213,15 +214,27 @@ _INGRESS = ("sources", "ingress_policy")
 
 
 def _ingress(config):
-    # The caller is identified by the NetworkPolicy digested at render time
-    # plus the channel bearer, not by a pod address. Without both fields, or
-    # with any source range other than the pod network, nothing is served.
+    # The caller is identified by the NetworkPolicy plus the channel bearer,
+    # not by a pod address. The bridge cannot read the NetworkPolicy: this
+    # only checks the release shape. ingress_policy is the digest the renderer
+    # took after its own policy guard; matching it to the live object is the
+    # rollout read-back, never a runtime check. Without both fields, or with
+    # any source range other than the pod network, nothing is served.
     if not (
         config["sources"] == POD_NETWORK
         and type(config["ingress_policy"]) is str
         and re.fullmatch(r"[0-9a-f]{64}", config["ingress_policy"])
     ):
         raise AdapterError("live_ingress")
+
+
+def _node_gateway():
+    # The listener refuses node addresses by their /24 position. Serve only
+    # where this pod's real default gateway is one of them.
+    try:
+        verify_node_gateway(ROUTES.read_text("ascii"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise AdapterError("live_gateway") from None
 
 
 def runtime(config, key):
@@ -334,6 +347,7 @@ def run(mode, *, wait=False):
         return budget.reconcile(entries, str(Decimal(snapshot["after_nano"]) / 10**9))
     if mode != "--serve":
         raise ValueError
+    _node_gateway()
     with (DIRECTORY / "writer.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with make_server(

@@ -3,10 +3,17 @@
 Deploy on the isolated network, behind the relay that overwrites
 X-Token-Plan-Request-Id. The caller is identified by the namespace
 NetworkPolicy, which admits only the relay pods by label, and by the channel
-bearer. Pod addresses are not pinned: a recreated relay pod gets a new IP. The
-listener only refuses sources outside the cluster pod network. The dispatcher owns upstream deadlines, durable
-admission and replay protection across listener restarts. The listener
-never retries dispatch and retains request IDs for its own lifetime.
+bearer. Pod addresses are not pinned: a recreated relay pod gets a new IP.
+
+The listener cannot see the NetworkPolicy. It refuses, with 403 "peer", every
+source that cannot be a pod: anything outside the cluster pod network and the
+node addresses inside it. k3s NetworkPolicy admits traffic from the bridge's
+own node (kubelet probes arrive from its cni0 gateway, x.y.N.1), so a
+hostNetwork process on that node would otherwise face the bearer alone.
+
+The dispatcher owns upstream deadlines, durable admission and replay
+protection across listener restarts. The listener never retries dispatch and
+retains request IDs for its own lifetime.
 """
 
 import hmac
@@ -28,8 +35,13 @@ from token_plan_direct_contract import (
 
 PATH = "/v1/chat/completions"
 REQUEST_ID_HEADER = "X-Token-Plan-Request-Id"
-# k3s cluster-cidr. Every pod address, never a node, Service or external one.
+# k3s cluster-cidr: every pod address, never a Service or external one.
 POD_NETWORK = "10.42.0.0/16"
+# Each node owns a /24 of POD_NETWORK. Host-local IPAM never gives a pod the
+# .0 (flannel.1 of that node: its host traffic to remote pods), the .1 (cni0
+# gateway: its host traffic to local pods, kubelet probes, hostNetwork pods)
+# or the .255 (broadcast) address. Those are node sources, never a relay pod.
+_NODE_OCTETS = frozenset((0, 1, 255))
 IO_TIMEOUT = 5
 _HEADER_CAP = 8192
 _REQUEST_LINE = re.compile(rb"[A-Z]+ [!-~]+ HTTP/1\.[01]\r\n")
@@ -44,6 +56,55 @@ _JSON_MEDIA = re.compile(
 
 class _Rejected(Exception):
     pass
+
+
+def pod_source(address: IPv4Address) -> bool:
+    """True only for an address a pod can hold: inside the pod network and not
+    a node's own .0, .1 or .255 address."""
+    return (
+        type(address) is IPv4Address
+        and address in IPv4Network(POD_NETWORK)
+        and address.packed[3] not in _NODE_OCTETS
+    )
+
+
+def verify_node_gateway(route_table: str) -> IPv4Address:
+    """Fail closed unless this pod's one default gateway is a refused node source.
+
+    route_table is /proc/net/route of the serving pod. Its default gateway is
+    the cni0 address its node uses for local host traffic and probes; the
+    listener must refuse it. Any other layout means the /24 assumption behind
+    pod_source does not hold here, so nothing is served.
+    """
+    try:
+        if type(route_table) is not str:
+            raise ValueError
+        lines = route_table.splitlines()
+        if not lines or lines[0].split()[:3] != ["Iface", "Destination", "Gateway"]:
+            raise ValueError
+        defaults = []
+        for line in lines[1:]:
+            fields = line.split()
+            if len(fields) < 8:
+                raise ValueError
+            if fields[1] == "00000000" and fields[7] == "00000000":
+                defaults.append(fields)
+        if len(defaults) != 1:
+            raise ValueError
+        gateway = defaults[0][2]
+        if not re.fullmatch(r"[0-9A-F]{8}", gateway):
+            raise ValueError
+        # /proc/net/route stores the address in host (little-endian) order.
+        address = IPv4Address(bytes.fromhex(gateway)[::-1])
+        if (
+            address not in IPv4Network(POD_NETWORK)
+            or address.packed[3] != 1
+            or pod_source(address)
+        ):
+            raise ValueError
+    except ValueError:
+        raise ValueError("unverified node gateway") from None
+    return address
 
 
 class _StagingServer(HTTPServer):
@@ -65,7 +126,8 @@ def make_server(
     """Bind the single-threaded staging listener. The caller serves and closes it.
 
     sources must be exactly the pod network. Any narrower range would pin pod
-    addresses again; any wider one would admit node or external sources.
+    addresses again; any wider one would admit external sources. Node
+    addresses inside it are refused per request (pod_source).
     """
     try:
         if type(sources) is not str:
@@ -166,7 +228,7 @@ def make_server(
                 source = IPv4Address(self.client_address[0])
             except ValueError:
                 raise _Rejected(403, "peer") from None
-            if source not in network:
+            if not pod_source(source):
                 raise _Rejected(403, "peer")
             hosts = self.headers.get_all("Host", [])
             if (

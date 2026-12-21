@@ -648,6 +648,47 @@ class ListenerTests(unittest.TestCase):
                     )
         self.dispatch.assert_not_called()
 
+    def test_node_addresses_inside_the_pod_network_are_refused_even_with_the_bearer(
+        self,
+    ):
+        # k3s NetworkPolicy admits the bridge's own node: kubelet probes and any
+        # hostNetwork process arrive from its cni0 gateway (x.y.N.1). Remote
+        # node hosts use flannel.1 (x.y.N.0). Neither may face the bearer alone.
+        for i, peer in enumerate(
+            (
+                "10.42.3.1",
+                "10.42.3.0",
+                "10.42.3.255",
+                "10.42.0.1",
+                "10.42.0.0",
+                "10.42.1.1",
+                "10.42.2.1",
+                "10.42.255.1",
+                "10.42.255.255",
+            )
+        ):
+            for changes in (
+                {"X-Token-Plan-Request-Id": f"{i:032x}"},
+                {"X-Token-Plan-Request-Id": f"{i:032x}", "Authorization": None},
+            ):
+                with self.subTest(peer=peer, changes=changes):
+                    self.assertEqual(
+                        self.send(peer=peer, changes=changes),
+                        (403, {"error": {"code": "peer"}}),
+                    )
+        self.dispatch.assert_not_called()
+
+    def test_pod_addresses_next_to_node_addresses_are_still_served(self):
+        for i, peer in enumerate(("10.42.3.2", "10.42.3.254", "10.42.0.2")):
+            with self.subTest(peer=peer):
+                self.assertEqual(
+                    self.send(
+                        peer=peer, changes={"X-Token-Plan-Request-Id": f"{i:032x}"}
+                    ),
+                    (200, {"result": "fixture"}),
+                )
+        self.assertEqual(self.dispatch.call_count, 3)
+
     def test_listener_accepts_only_the_whole_pod_network_as_sources(self):
         self.assertEqual(listener.POD_NETWORK, "10.42.0.0/16")
         for sources in (

@@ -1,5 +1,8 @@
 """The bridge identifies its caller by NetworkPolicy and bearer, never a pod IP.
 
+Node addresses inside the pod network are refused: k3s NetworkPolicy admits
+the bridge's own node, so its gateway must never face the bearer alone.
+
 Offline: no cluster, socket or real key.
 """
 
@@ -266,6 +269,118 @@ class RuntimeConfig(unittest.TestCase):
     def test_listener_and_runtime_share_one_pod_network(self):
         self.assertIs(service.POD_NETWORK, listener.POD_NETWORK)
         self.assertIs(deploy.POD_NETWORK, listener.POD_NETWORK)
+
+
+def _routes(*rows):
+    head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT"
+    return (
+        "\n".join(
+            [head]
+            + [
+                f"eth0\t{dst}\t{gw}\t0003\t0\t0\t0\t{mask}\t0\t0\t0"
+                for dst, gw, mask in rows
+            ]
+        )
+        + "\n"
+    )
+
+
+# Default via 10.42.3.1, pod network via 10.42.3.1, own /24 on link.
+K3S = (
+    ("00000000", "01032A0A", "00000000"),
+    ("00002A0A", "01032A0A", "0000FFFF"),
+    ("00032A0A", "00000000", "00FFFFFF"),
+)
+
+
+class NodeSources(unittest.TestCase):
+    def test_only_addresses_a_pod_can_hold_are_pod_sources(self):
+        from ipaddress import IPv4Address
+
+        for address, expected in (
+            ("10.42.0.141", True),
+            ("10.42.3.200", True),
+            ("10.42.3.2", True),
+            ("10.42.3.254", True),
+            ("10.42.3.1", False),
+            ("10.42.3.0", False),
+            ("10.42.3.255", False),
+            ("10.42.0.1", False),
+            ("10.42.255.255", False),
+            ("10.43.103.206", False),
+            ("192.168.1.20", False),
+        ):
+            with self.subTest(address=address):
+                self.assertIs(listener.pod_source(IPv4Address(address)), expected)
+        for other in ("10.42.0.141", 0x0A2A008D, None):
+            with self.subTest(other=other):
+                self.assertFalse(listener.pod_source(other))
+
+    def test_the_real_k3s_pod_gateway_is_verified_as_a_refused_node_source(self):
+        gateway = listener.verify_node_gateway(_routes(*K3S))
+        self.assertEqual(str(gateway), "10.42.3.1")
+        self.assertFalse(listener.pod_source(gateway))
+        for node in ("01002A0A", "01FF2A0A"):  # 10.42.0.1, 10.42.255.1
+            table = _routes(("00000000", node, "00000000"))
+            self.assertFalse(listener.pod_source(listener.verify_node_gateway(table)))
+
+    def test_any_other_route_layout_fails_closed(self):
+        tail = K3S[1:]
+        for table in (
+            _routes(("00000000", "010011AC", "00000000"), *tail),  # 172.17.0.1
+            _routes(("00000000", "02032A0A", "00000000"), *tail),  # 10.42.3.2
+            _routes(("00000000", "00032A0A", "00000000"), *tail),  # 10.42.3.0
+            _routes(("00000000", "FF032A0A", "00000000"), *tail),  # 10.42.3.255
+            _routes(("00000000", "01032B0A", "00000000"), *tail),  # 10.43.3.1
+            _routes(("00000000", "00000000", "00000000"), *tail),  # no gateway
+            _routes(*tail),  # no default route
+            _routes(*K3S, ("00000000", "01022A0A", "00000000")),  # two defaults
+            _routes(("00000000", "01032a0a", "00000000"), *tail),  # not kernel hex
+            _routes(("00000000", "1032A0A", "00000000"), *tail),
+            _routes(*K3S).split("\n", 1)[1],  # no header
+            _routes(*K3S) + "eth0\t00000000\n",  # truncated row
+            "",
+            None,
+            b"",
+        ):
+            with (
+                self.subTest(table=table),
+                self.assertRaisesRegex(ValueError, "^unverified node gateway$"),
+            ):
+                listener.verify_node_gateway(table)
+
+    def test_service_maps_an_unverified_gateway_to_live_gateway(self):
+        from types import SimpleNamespace
+
+        with patch.object(
+            service, "ROUTES", SimpleNamespace(read_text=lambda _: _routes(*K3S))
+        ):
+            self.assertIsNone(service._node_gateway())
+
+        def unreadable(_):
+            raise PermissionError("/proc/net/route")
+
+        def undecodable(_):
+            raise UnicodeDecodeError("ascii", b"\xff", 0, 1, "fixture")
+
+        for read_text in (
+            lambda _: _routes(K3S[1]),
+            unreadable,
+            undecodable,
+        ):
+            with (
+                patch.object(service, "ROUTES", SimpleNamespace(read_text=read_text)),
+                self.assertRaisesRegex(AdapterError, "^live_gateway$"),
+            ):
+                service._node_gateway()
+
+    def test_runtime_ingress_check_is_only_the_release_shape(self):
+        # The bridge cannot see the NetworkPolicy: any well-formed digest
+        # starts. The live comparison is the rollout read-back, not runtime.
+        with patch.object(client, "_SERVICE_IP_DIGEST", _digest(IP)):
+            for digest in ("0" * 64, "f" * 64):
+                config = {"ip": IP, "sources": "10.42.0.0/16", "ingress_policy": digest}
+                self.assertIs(type(service.runtime(config, KEY)[0]), client.Client)
 
 
 if __name__ == "__main__":

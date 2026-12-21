@@ -24,6 +24,13 @@ from token_plan_direct_contract import AdapterError, prepare_request
 
 SOURCES = "10.42.0.0/16"
 POLICY = "d" * 64
+# /proc/net/route of a k3s pod on the node owning 10.42.3.0/24.
+K3S_ROUTES = (
+    "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+    "eth0\t00000000\t01032A0A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+    "eth0\t00002A0A\t01032A0A\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+    "eth0\t00032A0A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+)
 IP = "192.0.2.99"
 WORKSPACE = "fixture-workspace"
 INSTANCE = "fixture-litellm"
@@ -284,6 +291,11 @@ class ServiceTests(unittest.TestCase):
             patch("socket.socket", side_effect=AssertionError("network disallowed"))
         )
         self.enterContext(patch.object(service, "DIRECTORY", self.directory))
+        self.enterContext(
+            patch.object(
+                service, "ROUTES", SimpleNamespace(read_text=lambda _: K3S_ROUTES)
+            )
+        )
         self.enterContext(patch.object(service.os, "umask"))
         self.enterContext(
             patch.object(
@@ -502,6 +514,30 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual((sources, token), (SOURCES, "synthetic-bearer"))
             self.assertTrue(callable(dispatch))
             server.return_value.__exit__.assert_called_once()
+
+    def test_serve_refuses_before_binding_unless_the_node_gateway_is_refused(self):
+        self.create()
+        docker = K3S_ROUTES.replace("01032A0A", "010011AC", 2)  # 172.17.0.1
+        pod_like = K3S_ROUTES.replace("01032A0A", "02032A0A", 2)  # 10.42.3.2
+
+        def missing(_):
+            raise FileNotFoundError("/proc/net/route")
+
+        for routes in (
+            SimpleNamespace(read_text=lambda _: docker),
+            SimpleNamespace(read_text=lambda _: pod_like),
+            SimpleNamespace(read_text=lambda _: ""),
+            SimpleNamespace(read_text=missing),
+        ):
+            with (
+                self.subTest(routes=routes),
+                patch.object(service, "ROUTES", routes),
+                patch.object(service, "make_server") as server,
+                self.assertRaisesRegex(AdapterError, "^live_gateway$"),
+            ):
+                service.run("--serve")
+            server.assert_not_called()
+        self.assertEqual(service._failure(AdapterError("live_gateway")), "live_gateway")
 
     def test_private_ledger_tightens_mode_and_rejects_aliased_database(self):
         self.create()
