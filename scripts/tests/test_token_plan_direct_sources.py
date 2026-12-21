@@ -491,5 +491,109 @@ class GeminiThroughTheRelayIdentity(unittest.TestCase):
         for call in self.dispatch.call_args_list:
             self.assertEqual(call.args[1].model, GEMINI)
 
+
+class GeminiBilledRefusalMeetsTheSourceRule(unittest.TestCase):
+    """A blocked Gemini reply (billed, then refused) adds no listener path either.
+
+    The production general dispatcher with a real GeneralClient and one shared
+    ledger, behind the real listener handler: a node address is refused before
+    any reserve, upstream call or ledger row; a relay pod address with the exact
+    bearer gets the billed refusal (502, the prompt-only charge recorded, no
+    hold), and serving continues.
+    """
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import test_token_plan_direct_gemini_refusal as refusal
+
+        self.refusal = refusal
+        # Reuse that module's ledger fixture without collecting its tests here.
+        self.fx = refusal.GeneralServingContinues("test_replayed_blocked_id_keeps_its_hold")
+        self.fx.setUp()
+        self.addCleanup(self.fx.doCleanups)
+        with patch.object(listener, "_StagingServer") as bind:
+            listener.make_server(listener.POD_NETWORK, TOKEN, self.fx.send, port=0)
+        self.handler = bind.call_args.args[1]
+        self.ids = iter(range(1, 10_000))
+
+    def post(self, peer, request, *, bearer=TOKEN):
+        body = json.dumps(request).encode("ascii")
+        headers = {
+            "Host": "token-plan-direct",
+            "Authorization": None if bearer is None else "Bearer " + bearer,
+            "X-Token-Plan-Request-Id": f"{next(self.ids):032x}",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body)),
+        }
+        frame = (
+            b"POST /v1/chat/completions HTTP/1.1\r\n"
+            + b"".join(
+                f"{key}: {value}\r\n".encode("ascii")
+                for key, value in headers.items()
+                if value is not None
+            )
+            + b"\r\n"
+            + body
+        )
+        sock = Mock()
+        sock.makefile.return_value = BytesIO(frame)
+        self.handler(sock, (peer, 12345), Mock())
+        raw = b"".join(call.args[0] for call in sock.sendall.call_args_list)
+        head, payload = raw.split(b"\r\n\r\n", 1)
+        return int(head.split(b" ", 2)[1]), json.loads(payload)
+
+    def test_a_blocked_gemini_reply_is_billed_only_from_a_relay_pod(self):
+        fx = self.fx
+        blocked = self.refusal.CAPTURED["safety_candidate"]
+        fx.queue_gemini("safety_candidate", "chatcmpl-blocked-src")
+        before = fx.budget.report()
+        for peer in ("10.42.0.1", "10.42.0.0", "10.42.3.1", "10.42.3.255", "10.43.103.206"):
+            for bearer in (TOKEN, None):
+                with self.subTest(peer=peer, bearer=bearer):
+                    self.assertEqual(
+                        self.post(peer, blocked["request"], bearer=bearer),
+                        (403, {"error": {"code": "peer"}}),
+                    )
+        self.assertEqual(
+            self.post("10.42.3.133", blocked["request"], bearer="wrong-but-well-formed-bearer"),
+            (401, {"error": {"code": "authorization"}}),
+        )
+        # Nothing reached the dispatcher: no reserve, no upstream call, no row.
+        self.assertEqual(len(fx.replies), 1)
+        self.assertEqual(fx.budget.report(), before)
+        self.assertEqual(fx.stderr.getvalue(), "")
+
+        self.assertEqual(
+            self.post("10.42.3.133", blocked["request"]),
+            (502, {"error": {"code": "dispatch_failed"}}),
+        )
+        self.assertEqual(fx.replies, [])
+        after = fx.budget.report()
+        self.assertEqual(after["pending"], 0)
+        self.assertEqual(after["requests"], before["requests"] + 1)
+        self.assertEqual(after["verified"], before["verified"] + 1)
+        self.assertEqual(after["cost_nano"], before["cost_nano"] + 37_500)
+        self.assertEqual(fx.stderr.getvalue(), "response_choice\n")
+        row = fx.budget.tail()["rows"][-1]
+        self.assertEqual(
+            (row["model"], row["provider"], row["output_tokens"], row["cost_nano"]),
+            (GEMINI, "vertex_ai", 0, 37_500),
+        )
+
+        # Serving continues, still only from a relay pod address.
+        fx.queue_claude(1)
+        claude = {
+            "model": "woowtech-ai-claude-opus-5-5",
+            "messages": [{"role": "user", "content": "x"}],
+            "max_tokens": 8,
+        }
+        self.assertEqual(self.post("10.42.3.1", claude), (403, {"error": {"code": "peer"}}))
+        self.assertEqual(len(fx.replies), 1)
+        status, reply = self.post("10.42.0.141", claude)
+        self.assertEqual((status, reply["model"]), (200, claude["model"]))
+        self.assertEqual(fx.replies, [])
+        self.assertEqual(fx.budget.report()["pending"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
