@@ -10,8 +10,9 @@ import json
 import sys
 import unittest
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -349,6 +350,41 @@ class NodeSources(unittest.TestCase):
             ):
                 listener.verify_node_gateway(table)
 
+    def test_the_route_table_header_is_required(self):
+        # Without its header a table could lose a real row as the "header";
+        # with a foreign header its columns may not mean what is parsed.
+        rows = (K3S[1], K3S[0], K3S[2])
+        self.assertEqual(str(listener.verify_node_gateway(_routes(*rows))), "10.42.3.1")
+        body = _routes(*rows).split("\n", 1)[1]
+        for table in (
+            body,  # no header: the default route is not the first row
+            "Iface\tGateway\tDestination\tFlags\tRefCnt\tUse\tMetric\tMask\n" + body,
+            "Iface\tDestination\n" + body,
+            "\n" + body,
+        ):
+            with (
+                self.subTest(table=table),
+                self.assertRaisesRegex(ValueError, "^unverified node gateway$"),
+            ):
+                listener.verify_node_gateway(table)
+
+    def test_only_the_mask_zero_route_is_the_default(self):
+        # A 0.0.0.0/1 route is a specific route, ignored like the pod-network
+        # one: it never changes the cni0 address node traffic arrives from.
+        half = ("00000000", "010011AC", "00000080")  # 0.0.0.0/1 via 172.17.0.1
+        for table in (_routes(*K3S, half), _routes(half, *K3S)):
+            with self.subTest(table=table):
+                self.assertEqual(str(listener.verify_node_gateway(table)), "10.42.3.1")
+        # Nor does a 0.0.0.0/1 route through a node gateway stand in for a
+        # missing default route.
+        for mask in ("00000080", "000000FF", "FFFFFFFF"):
+            table = _routes(("00000000", "01032A0A", mask), *K3S[1:])
+            with (
+                self.subTest(mask=mask),
+                self.assertRaisesRegex(ValueError, "^unverified node gateway$"),
+            ):
+                listener.verify_node_gateway(table)
+
     def test_service_maps_an_unverified_gateway_to_live_gateway(self):
         from types import SimpleNamespace
 
@@ -382,6 +418,78 @@ class NodeSources(unittest.TestCase):
                 config = {"ip": IP, "sources": "10.42.0.0/16", "ingress_policy": digest}
                 self.assertIs(type(service.runtime(config, KEY)[0]), client.Client)
 
+
+
+GEMINI = "gemini-3.5-flash"
+TOKEN = "synthetic-channel-bearer-only"
+
+
+class GeminiThroughTheRelayIdentity(unittest.TestCase):
+    """Gemini adds no listener path: the same source rule guards it."""
+
+    def setUp(self):
+        self.dispatch = Mock(return_value={"result": "fixture"})
+        with patch.object(listener, "_StagingServer") as bind:
+            listener.make_server(listener.POD_NETWORK, TOKEN, self.dispatch, port=0)
+        self.handler = bind.call_args.args[1]
+        self.ids = iter(range(1, 10_000))
+
+    def send(self, peer, *, bearer=TOKEN):
+        body = json.dumps(
+            {
+                "model": GEMINI,
+                "messages": [{"role": "user", "content": "fixture"}],
+                "max_tokens": 1024,
+            }
+        ).encode("ascii")
+        headers = {
+            "Host": "token-plan-direct",
+            "Authorization": None if bearer is None else "Bearer " + bearer,
+            "X-Token-Plan-Request-Id": f"{next(self.ids):032x}",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body)),
+        }
+        frame = (
+            b"POST /v1/chat/completions HTTP/1.1\r\n"
+            + b"".join(
+                f"{key}: {value}\r\n".encode("ascii")
+                for key, value in headers.items()
+                if value is not None
+            )
+            + b"\r\n"
+            + body
+        )
+        sock = Mock()
+        sock.makefile.return_value = BytesIO(frame)
+        self.handler(sock, (peer, 12345), Mock())
+        raw = b"".join(call.args[0] for call in sock.sendall.call_args_list)
+        head, payload = raw.split(b"\r\n\r\n", 1)
+        return int(head.split(b" ", 2)[1]), json.loads(payload)
+
+    def test_a_gemini_request_from_a_node_address_never_reaches_dispatch(self):
+        for peer in ("10.42.0.1", "10.42.0.0", "10.42.3.1", "10.42.3.255"):
+            for bearer in (TOKEN, None, "wrong-but-well-formed-bearer"):
+                with self.subTest(peer=peer, bearer=bearer):
+                    self.assertEqual(
+                        self.send(peer, bearer=bearer),
+                        (403, {"error": {"code": "peer"}}),
+                    )
+        for peer in ("10.43.103.206", "192.168.1.20", "127.0.0.1"):
+            with self.subTest(peer=peer):
+                self.assertEqual(self.send(peer), (403, {"error": {"code": "peer"}}))
+        self.dispatch.assert_not_called()
+
+    def test_a_gemini_request_from_any_relay_pod_address_needs_only_the_bearer(self):
+        for peer in ("10.42.0.141", "10.42.3.133", "10.42.1.77"):
+            with self.subTest(peer=peer):
+                self.assertEqual(
+                    self.send(peer, bearer="wrong-but-well-formed-bearer"),
+                    (401, {"error": {"code": "authorization"}}),
+                )
+                self.assertEqual(self.send(peer), (200, {"result": "fixture"}))
+        self.assertEqual(self.dispatch.call_count, 3)
+        for call in self.dispatch.call_args_list:
+            self.assertEqual(call.args[1].model, GEMINI)
 
 if __name__ == "__main__":
     unittest.main()

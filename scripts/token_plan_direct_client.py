@@ -44,8 +44,10 @@ _PROVIDER_PREFIXES = ("sk-or-", "sk-proj-", "sk-svcacct-", "sk-ant-", "sk-admin-
 _UNIT_ROUNDOFF = 2.0**-53
 _MAX_FLOAT_BOUND_NANO = 99
 _AMOUNT = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,20})?(?:[eE][+-]?[0-9]{1,2})?", re.ASCII)
-# The bridge key lists exactly the Claude pair, or the pair and Gemini. Both are
-# accepted so the key grant and the bridge rollout can happen in either order.
+# The bridge key lists exactly the Claude pair, or the pair and Gemini. This
+# bridge accepts both, so the key may gain Gemini at any time after it serves.
+# Earlier bridges accept only the pair: grant Gemini only once this bridge is
+# live, and remove it from the key before rolling the bridge back.
 _KEY_MODELS = (sorted((OPUS, SONNET)), sorted((OPUS, SONNET, GEMINI)))
 _PROVIDERS = {GEMINI: "vertex_ai"}
 _ROUTE_OVERRIDES = (
