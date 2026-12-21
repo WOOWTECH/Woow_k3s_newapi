@@ -23,7 +23,13 @@ IP = "10.43.0.18"
 KEY = "sk-synthetic-two-members-09876"
 CLOSE = int(datetime.now(timezone.utc).timestamp()) + 86400
 LITE, TIERS = 15_000_000_000, 50_000_000_000
-CONFIG = dict(ip=IP, peer="10.42.2.2", close=CLOSE, profile="tier-pilot")
+CONFIG = dict(
+    ip=IP,
+    sources="10.42.0.0/16",
+    ingress_policy="c" * 64,
+    close=CLOSE,
+    profile="tier-pilot",
+)
 
 
 class TierPilot(unittest.TestCase):
@@ -164,7 +170,7 @@ class TierPilot(unittest.TestCase):
         with patch.object(
             deploy, "_hash", side_effect=lambda s: pins.get(s, hashes(s))
         ):
-            args = (CONFIG["peer"], IP, "mock-ws", "mock-app")
+            args = (IP, "mock-ws", "mock-app")
             old = deploy.render_pilot(*args, close=CLOSE)
             new = deploy.render_tier_pilot(*args, close=CLOSE)
             reverse = deploy.render_tier_pilot(*args, close=CLOSE, reverse=True)
@@ -180,7 +186,10 @@ class TierPilot(unittest.TestCase):
         self.assertEqual(new[:4], old[:4])
         self.assertEqual(new[7], old[7])
         self.assertEqual(new[6]["spec"]["replicas"], 0)
-        self.assertEqual(json.loads(new[4]["data"]["config.json"]), CONFIG)
+        self.assertEqual(
+            json.loads(new[4]["data"]["config.json"]),
+            dict(CONFIG, ingress_policy=deploy.ingress_policy_digest(new[0])),
+        )
         self.assertTrue(new[4]["immutable"])
         self.assertNotEqual(new[4]["metadata"]["name"], old[4]["metadata"]["name"])
         self.assertEqual(

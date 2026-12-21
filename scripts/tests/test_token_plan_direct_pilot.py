@@ -16,7 +16,7 @@ from token_plan_direct_contract import AdapterError
 from token_plan_direct_price import DEPLOYMENTS
 
 IP = "10.43.5.4"
-PEER = "10.42.1.99"
+INGRESS = {"sources": "10.42.0.0/16", "ingress_policy": "e" * 64}
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 END = int(NOW.timestamp()) + 2 * 86400
 KEY = "sk-fixture-dedicated-only-012345"
@@ -88,12 +88,12 @@ class PilotTests(unittest.TestCase):
             {"profile": "lite-pilot", "close": END, "cap": 90},
         ):
             with self.assertRaises((AdapterError, ValueError)):
-                service.runtime({"ip": IP, "peer": PEER, **data}, KEY)
+                service.runtime({"ip": IP, **INGRESS, **data}, KEY)
         with patch.object(
             client, "_SERVICE_IP_DIGEST", sha256(IP.encode()).hexdigest()
         ):
             actual, day, total = service.runtime(
-                {"ip": IP, "peer": PEER, "profile": "lite-pilot", "close": END}, KEY
+                {"ip": IP, **INGRESS, "profile": "lite-pilot", "close": END}, KEY
             )
         self.assertIsInstance(actual, client.PilotClient)
         self.assertEqual((day, total), (15_000_000_000, 15_000_000_000))
@@ -108,7 +108,7 @@ class PilotTests(unittest.TestCase):
             patch.object(deploy, "_SERVICE_IP_DIGEST", real(IP)),
             patch.object(deploy, "_hash", side_effect=lambda v: pins.get(v, real(v))),
         ):
-            args = (PEER, IP, "fixture-workspace", "fixture-instance")
+            args = (IP, "fixture-workspace", "fixture-instance")
             items = deploy.render_pilot(*args, close=END)
             stage = deploy.render(*args)
             for value in (None, 0, True, 1.5, "tomorrow", 2**62):
@@ -120,7 +120,14 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(stage[6]["spec"]["replicas"], 1)
         config = json.loads(cm["data"]["config.json"])
         self.assertEqual(
-            config, {"ip": IP, "peer": PEER, "profile": "lite-pilot", "close": END}
+            config,
+            {
+                "ip": IP,
+                "sources": "10.42.0.0/16",
+                "ingress_policy": deploy.ingress_policy_digest(a),
+                "profile": "lite-pilot",
+                "close": END,
+            },
         )
         self.assertTrue(cm["immutable"])
         self.assertEqual(

@@ -2,10 +2,10 @@
 
 import json
 from hashlib import sha256
-from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 
 from token_plan_direct_client import _SERVICE_IP_DIGEST
+from token_plan_direct_http import POD_NETWORK
 
 NS = "new-api-token-plan-stg"
 APP = "token-plan-direct"
@@ -64,25 +64,50 @@ def _via(direction, port, peer):
     return {direction: [peer], "ports": [{"port": port, "protocol": "TCP"}]}
 
 
-def render(peer, ip, workspace, instance, *, channel_secret=APP):
-    return _render(
-        peer, ip, workspace, instance, channel_secret=channel_secret, close=None
-    )
+def ingress_policy_digest(policy):
+    """SHA-256 of a NetworkPolicy spec. Compare a live object read back with
+    kubectl against the ingress_policy value in the released config.json."""
+    return _hash(json.dumps(policy["spec"], sort_keys=True, separators=(",", ":")))
 
 
-def render_pilot(peer, ip, workspace, instance, *, close):
+def _ingress_policy(policy, namespace, labels, master):
+    """Fail closed unless only same-namespace relay pods reach port 8080.
+
+    The listener admits any pod address, so this rule and the channel bearer
+    are the caller's identity. No ipBlock, namespaceSelector or empty peer.
+    """
+    relay = {"podSelector": {"matchLabels": master}}
+    if not (
+        policy["kind"] == "NetworkPolicy"
+        and policy["metadata"]["namespace"] == namespace
+        and master.get("app.kubernetes.io/component") == "master"
+        and master.get("newapi.woowtech.io/serves-relay") == "true"
+        and master.get("app.kubernetes.io/instance")
+        and "Ingress" in policy["spec"]["policyTypes"]
+        and policy["spec"]["podSelector"] == {"matchLabels": labels}
+        and policy["spec"]["ingress"]
+        == [{"from": [relay], "ports": [{"port": 8080, "protocol": "TCP"}]}]
+    ):
+        raise ValueError("unverified ingress policy")
+    return ingress_policy_digest(policy)
+
+
+def render(ip, workspace, instance, *, channel_secret=APP):
+    return _render(ip, workspace, instance, channel_secret=channel_secret, close=None)
+
+
+def render_pilot(ip, workspace, instance, *, close):
     """Fixed production resources at zero replicas. No production write path."""
     if type(close) is not int or not 0 < close <= 2**32:
         raise ValueError("pilot closing time")
-    return _render(peer, ip, workspace, instance, channel_secret=APP, close=close)
+    return _render(ip, workspace, instance, channel_secret=APP, close=close)
 
 
-def render_tier_pilot(peer, ip, workspace, instance, *, close, reverse=False):
+def render_tier_pilot(ip, workspace, instance, *, close, reverse=False):
     """Existing volume and key only. No initialization, automatic change or rollout."""
     if type(close) is not int or not 0 < close <= 2**32 or type(reverse) is not bool:
         raise ValueError("tier pilot parameters")
     return _render(
-        peer,
         ip,
         workspace,
         instance,
@@ -92,7 +117,7 @@ def render_tier_pilot(peer, ip, workspace, instance, *, close, reverse=False):
     )
 
 
-def render_general(peer, ip, workspace, instance, *, close, reverse=False):
+def render_general(ip, workspace, instance, *, close, reverse=False):
     """Existing settled volume and key only. Rebind Pro/Max to every eligible member.
 
     reverse returns to the Pro/Max pilot cap, only before general traffic.
@@ -100,7 +125,6 @@ def render_general(peer, ip, workspace, instance, *, close, reverse=False):
     if type(close) is not int or not 0 < close <= 2**32 or type(reverse) is not bool:
         raise ValueError("general parameters")
     return _render(
-        peer,
         ip,
         workspace,
         instance,
@@ -110,13 +134,15 @@ def render_general(peer, ip, workspace, instance, *, close, reverse=False):
     )
 
 
-def _render(peer, ip, workspace, instance, *, channel_secret, close, transition=None):
-    """Return ordered create-only manifests. Wait for init to succeed before serving."""
+def _render(ip, workspace, instance, *, channel_secret, close, transition=None):
+    """Return ordered create-only manifests. Wait for init to succeed before serving.
+
+    No relay pod address is an input: a recreated relay keeps working without
+    a new release. The bridge NetworkPolicy is digested into config.json.
+    """
     if (
         type(channel_secret) is not str
         or channel_secret not in (APP, APP + "-member")
-        or type(peer) is not str
-        or IPv4Address(peer) not in IPv4Network("10.42.0.0/16")
         or _hash(ip) != _SERVICE_IP_DIGEST
         or _hash(workspace)
         != "292be2f4ccb98e4d7de2a6cce867e17abe1e61bfde2a1f4db29d099e7270bb40"
@@ -125,7 +151,7 @@ def _render(peer, ip, workspace, instance, *, channel_secret, close, transition=
     ):
         raise ValueError("unapproved private endpoint")
 
-    config = {"peer": peer, "ip": ip}
+    config = {"sources": POD_NETWORK, "ip": ip}
     pilot = close is not None
     namespace, app, labels, master, supplier, claim = (
         NS,
@@ -196,6 +222,7 @@ def _render(peer, ip, workspace, instance, *, channel_secret, close, transition=
             },
         ),
     ]
+    config["ingress_policy"] = _ingress_policy(items[0], namespace, labels, master)
     files = {
         f"token_plan_{name}.py": Path(__file__)
         .with_name(f"token_plan_{name}.py")

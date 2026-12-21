@@ -521,7 +521,7 @@ class ListenerTests(unittest.TestCase):
     def setUp(self):
         self.dispatch = Mock(return_value={"result": "fixture"})
         with patch.object(listener, "_StagingServer") as bind:
-            listener.make_server(IP, TOKEN, self.dispatch, port=0)
+            listener.make_server(listener.POD_NETWORK, TOKEN, self.dispatch, port=0)
         address, self.handler = bind.call_args.args
         self.assertEqual(address, ("0.0.0.0", 0))
 
@@ -574,7 +574,7 @@ class ListenerTests(unittest.TestCase):
 
     def test_rejects_route_peer_auth_framing_and_unsupported_body_before_dispatch(self):
         for params, status, code in (
-            ({"peer": "10.42.7.12"}, 403, "peer"),
+            ({"peer": "10.43.7.12"}, 403, "peer"),
             ({"path": listener.PATH + "?extra=1"}, 404, "route"),
             ({"method": "GET"}, 405, "method"),
             ({"changes": {"Host": None}}, 400, "headers"),
@@ -598,6 +598,120 @@ class ListenerTests(unittest.TestCase):
                 )
         self.dispatch.assert_not_called()
         self.assertEqual(self.send()[0], 200)
+
+    def test_a_recreated_relay_pod_with_a_new_address_is_still_served(self):
+        # The relay pod was 10.42.0.141 and comes back elsewhere after a
+        # restart. Identity is the NetworkPolicy plus the bearer, not the IP.
+        for i, peer in enumerate(("10.42.0.141", "10.42.3.200", "10.42.255.254")):
+            with self.subTest(peer=peer):
+                self.assertEqual(
+                    self.send(
+                        peer=peer, changes={"X-Token-Plan-Request-Id": f"{i:032x}"}
+                    ),
+                    (200, {"result": "fixture"}),
+                )
+        self.assertEqual(self.dispatch.call_count, 3)
+
+    def test_any_pod_address_still_needs_the_exact_channel_bearer(self):
+        for peer in ("10.42.0.141", "10.42.3.200"):
+            for changes, extras in (
+                ({"Authorization": None}, ()),
+                ({"Authorization": "Bearer wrong"}, ()),
+                ({"Authorization": TOKEN}, ()),
+                ({"Authorization": "bearer " + TOKEN}, ()),
+                ({"Authorization": "Bearer " + TOKEN + " "}, ()),
+                ({}, (b"Authorization: Bearer " + TOKEN.encode("ascii"),)),
+            ):
+                with self.subTest(peer=peer, changes=changes, extras=extras):
+                    self.assertEqual(
+                        self.send(peer=peer, changes=changes, extras=extras),
+                        (401, {"error": {"code": "authorization"}}),
+                    )
+        self.dispatch.assert_not_called()
+
+    def test_sources_outside_the_pod_network_are_refused_before_auth(self):
+        for peer in (
+            "10.43.103.206",
+            "10.41.255.255",
+            "10.43.0.0",
+            "192.168.1.20",
+            "127.0.0.1",
+            "0.0.0.0",
+            "::ffff:10.42.0.141",
+            "not-an-address",
+        ):
+            for changes in ({}, {"Authorization": "Bearer wrong"}):
+                with self.subTest(peer=peer, changes=changes):
+                    self.assertEqual(
+                        self.send(peer=peer, changes=changes),
+                        (403, {"error": {"code": "peer"}}),
+                    )
+        self.dispatch.assert_not_called()
+
+    def test_node_addresses_inside_the_pod_network_are_refused_even_with_the_bearer(
+        self,
+    ):
+        # k3s NetworkPolicy admits the bridge's own node: kubelet probes and any
+        # hostNetwork process arrive from its cni0 gateway (x.y.N.1). Remote
+        # node hosts use flannel.1 (x.y.N.0). Neither may face the bearer alone.
+        for i, peer in enumerate(
+            (
+                "10.42.3.1",
+                "10.42.3.0",
+                "10.42.3.255",
+                "10.42.0.1",
+                "10.42.0.0",
+                "10.42.1.1",
+                "10.42.2.1",
+                "10.42.255.1",
+                "10.42.255.255",
+            )
+        ):
+            for changes in (
+                {"X-Token-Plan-Request-Id": f"{i:032x}"},
+                {"X-Token-Plan-Request-Id": f"{i:032x}", "Authorization": None},
+            ):
+                with self.subTest(peer=peer, changes=changes):
+                    self.assertEqual(
+                        self.send(peer=peer, changes=changes),
+                        (403, {"error": {"code": "peer"}}),
+                    )
+        self.dispatch.assert_not_called()
+
+    def test_pod_addresses_next_to_node_addresses_are_still_served(self):
+        for i, peer in enumerate(("10.42.3.2", "10.42.3.254", "10.42.0.2")):
+            with self.subTest(peer=peer):
+                self.assertEqual(
+                    self.send(
+                        peer=peer, changes={"X-Token-Plan-Request-Id": f"{i:032x}"}
+                    ),
+                    (200, {"result": "fixture"}),
+                )
+        self.assertEqual(self.dispatch.call_count, 3)
+
+    def test_listener_accepts_only_the_whole_pod_network_as_sources(self):
+        self.assertEqual(listener.POD_NETWORK, "10.42.0.0/16")
+        for sources in (
+            "10.42.0.141",
+            "10.42.0.141/32",
+            "10.42.0.0/24",
+            "10.42.0.0/17",
+            "10.0.0.0/8",
+            "10.42.1.0/16",
+            "0.0.0.0/0",
+            "10.043.0.0/16",
+            " 10.42.0.0/16",
+            "",
+            None,
+            ["10.42.0.0/16"],
+        ):
+            with (
+                self.subTest(sources=sources),
+                patch.object(listener, "_StagingServer") as bind,
+                self.assertRaisesRegex(ValueError, "^invalid staging sources$"),
+            ):
+                listener.make_server(sources, TOKEN, self.dispatch, port=0)
+            bind.assert_not_called()
 
     def test_dispatch_failure_is_sanitized_and_request_id_is_consumed(self):
         self.dispatch.side_effect = TimeoutError("private dispatch error")

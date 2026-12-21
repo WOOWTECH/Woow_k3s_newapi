@@ -1,0 +1,1010 @@
+{
+ "litellm": "1.104.0",
+ "deployment": "woow-vertex-gemini-3-5-flash-01",
+ "replies": [
+  {
+   "scenario": "cached_and_reasoning",
+   "source": "phase1b/resp/fixtures/scenarios/package__cached_and_reasoning.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 1000,
+    "candidatesTokenCount": 100,
+    "cachedContentTokenCount": 400,
+    "thoughtsTokenCount": 200,
+    "totalTokenCount": 1300,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 1000
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 100
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[],\"provider_specific_fields\":{\"thought_signatures\":[\"Cs0BAdHtim8offlineSyntheticThoughtSignature0000000000000000000000000000\"]}},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":300,\"prompt_tokens\":1000,\"total_tokens\":1300,\"completion_tokens_details\":{\"reasoning_tokens\":200,\"text_tokens\":100},\"prompt_tokens_details\":{\"cached_tokens\":400,\"text_tokens\":600},\"cache_read_input_tokens\":400},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.00366",
+    "x-litellm-response-cost-original": "0.00366",
+    "x-litellm-response-cost-input": "0.0009",
+    "x-litellm-response-cost-output": "0.0027"
+   }
+  },
+  {
+   "scenario": "cached_explicit_details",
+   "source": "phase1b/resp/fixtures/scenarios/package__cached_explicit_details.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 4096,
+    "candidatesTokenCount": 30,
+    "cachedContentTokenCount": 2048,
+    "totalTokenCount": 4126,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 4096
+     }
+    ],
+    "cacheTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 2048
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 30
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":30,\"prompt_tokens\":4096,\"total_tokens\":4126,\"completion_tokens_details\":{\"text_tokens\":30},\"prompt_tokens_details\":{\"cached_tokens\":2048,\"text_tokens\":2048},\"cache_read_input_tokens\":2048},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.0036492",
+    "x-litellm-response-cost-original": "0.0036492",
+    "x-litellm-response-cost-input": "0.003072",
+    "x-litellm-response-cost-output": "0.00027"
+   }
+  },
+  {
+   "scenario": "cached_implicit",
+   "source": "phase1b/resp/fixtures/scenarios/package__cached_implicit.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 4096,
+    "candidatesTokenCount": 30,
+    "cachedContentTokenCount": 2048,
+    "totalTokenCount": 4126,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 4096
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 30
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":30,\"prompt_tokens\":4096,\"total_tokens\":4126,\"completion_tokens_details\":{\"text_tokens\":30},\"prompt_tokens_details\":{\"cached_tokens\":2048,\"text_tokens\":2048},\"cache_read_input_tokens\":2048},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.0036492",
+    "x-litellm-response-cost-original": "0.0036492",
+    "x-litellm-response-cost-input": "0.003072",
+    "x-litellm-response-cost-output": "0.00027"
+   }
+  },
+  {
+   "scenario": "candidates_audio_modality",
+   "source": "phase1b/resp/fixtures/scenarios/package__candidates_audio_modality.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 30,
+    "candidatesTokenCount": 10,
+    "totalTokenCount": 40,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 30
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 6
+     },
+     {
+      "modality": "AUDIO",
+      "tokenCount": 4
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":10,\"prompt_tokens\":30,\"total_tokens\":40,\"completion_tokens_details\":{\"audio_tokens\":4,\"text_tokens\":6},\"prompt_tokens_details\":{\"text_tokens\":30}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.000135",
+    "x-litellm-response-cost-original": "0.000135",
+    "x-litellm-response-cost-input": "4.5e-05",
+    "x-litellm-response-cost-output": "8.999999999999999e-05"
+   }
+  },
+  {
+   "scenario": "citation_stop",
+   "source": "phase1b/resp/fixtures/scenarios/package__citation_stop.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 25,
+    "candidatesTokenCount": 4,
+    "totalTokenCount": 29,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 25
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 4
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":4,\"prompt_tokens\":25,\"total_tokens\":29,\"completion_tokens_details\":{\"text_tokens\":4},\"prompt_tokens_details\":{\"text_tokens\":25}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[{\"citations\":[{\"startIndex\":0,\"endIndex\":9,\"uri\":\"https://example.invalid/x\"}]}]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "7.35e-05",
+    "x-litellm-response-cost-original": "7.35e-05",
+    "x-litellm-response-cost-input": "3.7500000000000003e-05",
+    "x-litellm-response-cost-output": "3.6e-05"
+   }
+  },
+  {
+   "scenario": "empty_candidates",
+   "source": "phase1b/resp/fixtures/scenarios/package__empty_candidates.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 25,
+    "totalTokenCount": 25,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 25
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":25,\"total_tokens\":25,\"prompt_tokens_details\":{\"text_tokens\":25}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "3.7500000000000003e-05",
+    "x-litellm-response-cost-original": "3.7500000000000003e-05",
+    "x-litellm-response-cost-input": "3.7500000000000003e-05",
+    "x-litellm-response-cost-output": "0.0"
+   }
+  },
+  {
+   "scenario": "image_prompt_modality",
+   "source": "phase1b/resp/fixtures/scenarios/package__image_prompt_modality.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 300,
+    "candidatesTokenCount": 10,
+    "totalTokenCount": 310,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 42
+     },
+     {
+      "modality": "IMAGE",
+      "tokenCount": 258
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 10
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":10,\"prompt_tokens\":300,\"total_tokens\":310,\"completion_tokens_details\":{\"text_tokens\":10},\"prompt_tokens_details\":{\"text_tokens\":42,\"image_tokens\":258}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.00054",
+    "x-litellm-response-cost-original": "0.00054",
+    "x-litellm-response-cost-input": "0.00045000000000000004",
+    "x-litellm-response-cost-output": "9e-05"
+   }
+  },
+  {
+   "scenario": "max_tokens_thinking_only",
+   "source": "phase1b/resp/fixtures/scenarios/package__max_tokens_thinking_only.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 40,
+    "thoughtsTokenCount": 1024,
+    "totalTokenCount": 1064,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 40
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"length\",\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null},\"provider_specific_fields\":{\"native_finish_reason\":\"MAX_TOKENS\"}}],\"usage\":{\"completion_tokens\":1024,\"prompt_tokens\":40,\"total_tokens\":1064,\"completion_tokens_details\":{\"reasoning_tokens\":1024,\"text_tokens\":0},\"prompt_tokens_details\":{\"text_tokens\":40}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.009276",
+    "x-litellm-response-cost-original": "0.009276",
+    "x-litellm-response-cost-input": "6e-05",
+    "x-litellm-response-cost-output": "0.009216"
+   }
+  },
+  {
+   "scenario": "max_tokens_thinking_only_parts_empty",
+   "source": "phase1b/resp/fixtures/scenarios/package__max_tokens_thinking_only_parts_empty.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 40,
+    "thoughtsTokenCount": 1024,
+    "totalTokenCount": 1064,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 40
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"length\",\"index\":0,\"message\":{\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[],\"content\":null},\"provider_specific_fields\":{\"native_finish_reason\":\"MAX_TOKENS\"}}],\"usage\":{\"completion_tokens\":1024,\"prompt_tokens\":40,\"total_tokens\":1064,\"completion_tokens_details\":{\"reasoning_tokens\":1024,\"text_tokens\":0},\"prompt_tokens_details\":{\"text_tokens\":40}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.009276",
+    "x-litellm-response-cost-original": "0.009276",
+    "x-litellm-response-cost-input": "6e-05",
+    "x-litellm-response-cost-output": "0.009216"
+   }
+  },
+  {
+   "scenario": "max_tokens_with_thinking",
+   "source": "phase1b/resp/fixtures/scenarios/package__max_tokens_with_thinking.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 40,
+    "candidatesTokenCount": 24,
+    "thoughtsTokenCount": 1000,
+    "totalTokenCount": 1064,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 40
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 24
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"length\",\"index\":0,\"message\":{\"content\":\"Synthetic trunc\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"MAX_TOKENS\"}}],\"usage\":{\"completion_tokens\":1024,\"prompt_tokens\":40,\"total_tokens\":1064,\"completion_tokens_details\":{\"reasoning_tokens\":1000,\"text_tokens\":24},\"prompt_tokens_details\":{\"text_tokens\":40}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.009276",
+    "x-litellm-response-cost-original": "0.009276",
+    "x-litellm-response-cost-input": "6e-05",
+    "x-litellm-response-cost-output": "0.009216"
+   }
+  },
+  {
+   "scenario": "no_candidates_key",
+   "source": "phase1b/resp/fixtures/scenarios/package__no_candidates_key.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 25,
+    "totalTokenCount": 25,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 25
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId03\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":25,\"total_tokens\":25,\"prompt_tokens_details\":{\"text_tokens\":25}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "3.7500000000000003e-05",
+    "x-litellm-response-cost-original": "3.7500000000000003e-05",
+    "x-litellm-response-cost-input": "3.7500000000000003e-05",
+    "x-litellm-response-cost-output": "0.0"
+   }
+  },
+  {
+   "scenario": "plain_text",
+   "source": "phase1b/resp/fixtures/scenarios/package__plain_text.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 12,
+    "candidatesTokenCount": 1,
+    "totalTokenCount": 13,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 12
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 1
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"OK\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":12,\"total_tokens\":13,\"completion_tokens_details\":{\"text_tokens\":1},\"prompt_tokens_details\":{\"text_tokens\":12}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "2.7e-05",
+    "x-litellm-response-cost-original": "2.7e-05",
+    "x-litellm-response-cost-input": "1.8e-05",
+    "x-litellm-response-cost-output": "9e-06"
+   }
+  },
+  {
+   "scenario": "plain_text_no_details",
+   "source": "phase1b/resp/fixtures/scenarios/package__plain_text_no_details.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 3,
+    "candidatesTokenCount": 1,
+    "totalTokenCount": 4,
+    "trafficType": "ON_DEMAND"
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"OK\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":3,\"total_tokens\":4,\"completion_tokens_details\":{\"text_tokens\":1},\"prompt_tokens_details\":{}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "1.35e-05",
+    "x-litellm-response-cost-original": "1.35e-05",
+    "x-litellm-response-cost-input": "4.5e-06",
+    "x-litellm-response-cost-output": "9e-06"
+   }
+  },
+  {
+   "scenario": "prompt_blocked",
+   "source": "phase1b/resp/fixtures/scenarios/package__prompt_blocked.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 25,
+    "totalTokenCount": 25,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 25
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"chatcmpl-29a8bf2d-84a3-45c1-8537-883cf3542324\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"content_filter\",\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null}}],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":25,\"total_tokens\":25}}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "3.7500000000000003e-05",
+    "x-litellm-response-cost-original": "3.7500000000000003e-05",
+    "x-litellm-response-cost-input": "3.7500000000000003e-05",
+    "x-litellm-response-cost-output": "0.0"
+   }
+  },
+  {
+   "scenario": "reasoning",
+   "source": "phase1b/resp/fixtures/scenarios/package__reasoning.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 40,
+    "candidatesTokenCount": 24,
+    "thoughtsTokenCount": 180,
+    "totalTokenCount": 244,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 40
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 24
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[],\"provider_specific_fields\":{\"thought_signatures\":[\"Cs0BAdHtim8offlineSyntheticThoughtSignature0000000000000000000000000000\"]}},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":204,\"prompt_tokens\":40,\"total_tokens\":244,\"completion_tokens_details\":{\"reasoning_tokens\":180,\"text_tokens\":24},\"prompt_tokens_details\":{\"text_tokens\":40}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.0018960000000000001",
+    "x-litellm-response-cost-original": "0.0018960000000000001",
+    "x-litellm-response-cost-input": "6e-05",
+    "x-litellm-response-cost-output": "0.0018360000000000002"
+   }
+  },
+  {
+   "scenario": "reasoning_with_thought_summary",
+   "source": "phase1b/resp/fixtures/scenarios/package__reasoning_with_thought_summary.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 40,
+    "candidatesTokenCount": 24,
+    "thoughtsTokenCount": 180,
+    "totalTokenCount": 244,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 40
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 24
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"reasoning_content\":\"Synthetic thought summary.\",\"thinking_blocks\":[{\"type\":\"thinking\",\"thinking\":\"Synthetic thought summary.\"}],\"provider_specific_fields\":{\"thought_signatures\":[\"Cs0BAdHtim8offlineSyntheticThoughtSignature0000000000000000000000000000\"]}},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":204,\"prompt_tokens\":40,\"total_tokens\":244,\"completion_tokens_details\":{\"reasoning_tokens\":180,\"text_tokens\":24},\"prompt_tokens_details\":{\"text_tokens\":40}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.0018960000000000001",
+    "x-litellm-response-cost-original": "0.0018960000000000001",
+    "x-litellm-response-cost-input": "6e-05",
+    "x-litellm-response-cost-output": "0.0018360000000000002"
+   }
+  },
+  {
+   "scenario": "recitation",
+   "source": "phase1b/resp/fixtures/scenarios/package__recitation.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 25,
+    "candidatesTokenCount": 3,
+    "totalTokenCount": 28,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 25
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 3
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"chatcmpl-9d8272dd-a664-4a40-b8b5-ed389c521349\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"content_filter\",\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null}}],\"usage\":{\"completion_tokens\":3,\"prompt_tokens\":25,\"total_tokens\":28}}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "6.45e-05",
+    "x-litellm-response-cost-original": "6.45e-05",
+    "x-litellm-response-cost-input": "3.7500000000000003e-05",
+    "x-litellm-response-cost-output": "2.7e-05"
+   }
+  },
+  {
+   "scenario": "safety_candidate",
+   "source": "phase1b/resp/fixtures/scenarios/package__safety_candidate.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 25,
+    "totalTokenCount": 25,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 25
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"chatcmpl-507ce01d-6871-4eb0-8304-3b4d32a19191\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"content_filter\",\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null}}],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":25,\"total_tokens\":25}}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "3.7500000000000003e-05",
+    "x-litellm-response-cost-original": "3.7500000000000003e-05",
+    "x-litellm-response-cost-input": "3.7500000000000003e-05",
+    "x-litellm-response-cost-output": "0.0"
+   }
+  },
+  {
+   "scenario": "text_with_signature",
+   "source": "phase1b/resp/fixtures/scenarios/package__text_with_signature.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 12,
+    "candidatesTokenCount": 1,
+    "totalTokenCount": 13,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 12
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 1
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"OK\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[],\"provider_specific_fields\":{\"thought_signatures\":[\"Cs0BAdHtim8offlineSyntheticThoughtSignature0000000000000000000000000000\"]}},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":12,\"total_tokens\":13,\"completion_tokens_details\":{\"text_tokens\":1},\"prompt_tokens_details\":{\"text_tokens\":12}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "2.7e-05",
+    "x-litellm-response-cost-original": "2.7e-05",
+    "x-litellm-response-cost-input": "1.8e-05",
+    "x-litellm-response-cost-output": "9e-06"
+   }
+  },
+  {
+   "scenario": "thinking_only_total_excludes",
+   "source": "phase1b/resp/fixtures/scenarios/package__thinking_only_total_excludes.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 40,
+    "thoughtsTokenCount": 100,
+    "totalTokenCount": 40,
+    "trafficType": "ON_DEMAND"
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[],\"content\":null},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":40,\"total_tokens\":40,\"completion_tokens_details\":{\"reasoning_tokens\":100,\"text_tokens\":0},\"prompt_tokens_details\":{}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.00096",
+    "x-litellm-response-cost-original": "0.00096",
+    "x-litellm-response-cost-input": "6e-05",
+    "x-litellm-response-cost-output": "0.0009"
+   }
+  },
+  {
+   "scenario": "tool_use_tokens",
+   "source": "phase1b/resp/fixtures/scenarios/package__tool_use_tokens.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 40,
+    "candidatesTokenCount": 10,
+    "toolUsePromptTokenCount": 15,
+    "toolUsePromptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 15
+     }
+    ],
+    "totalTokenCount": 65,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 40
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 10
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":10,\"prompt_tokens\":55,\"total_tokens\":65,\"completion_tokens_details\":{\"text_tokens\":10},\"prompt_tokens_details\":{\"text_tokens\":40,\"tool_use_tokens\":15}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.00015000000000000001",
+    "x-litellm-response-cost-original": "0.00015000000000000001",
+    "x-litellm-response-cost-input": "6e-05",
+    "x-litellm-response-cost-output": "9e-05"
+   }
+  },
+  {
+   "scenario": "total_excludes_thoughts",
+   "source": "phase1b/resp/fixtures/scenarios/package__total_excludes_thoughts.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 40,
+    "candidatesTokenCount": 24,
+    "thoughtsTokenCount": 180,
+    "totalTokenCount": 64,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 40
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 24
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":24,\"prompt_tokens\":40,\"total_tokens\":64,\"completion_tokens_details\":{\"reasoning_tokens\":180,\"text_tokens\":24},\"prompt_tokens_details\":{\"text_tokens\":40}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.00168",
+    "x-litellm-response-cost-original": "0.00168",
+    "x-litellm-response-cost-input": "6e-05",
+    "x-litellm-response-cost-output": "0.0016200000000000001"
+   }
+  },
+  {
+   "scenario": "zero_image_modality",
+   "source": "phase1b/resp/fixtures/scenarios/package__zero_image_modality.json",
+   "request": {
+    "model": "gemini-3.5-flash",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Synthetic prompt"
+     }
+    ],
+    "max_tokens": 1024,
+    "stream": false
+   },
+   "usage_metadata": {
+    "promptTokenCount": 30,
+    "candidatesTokenCount": 10,
+    "totalTokenCount": 40,
+    "trafficType": "ON_DEMAND",
+    "promptTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 30
+     },
+     {
+      "modality": "IMAGE",
+      "tokenCount": 0
+     }
+    ],
+    "candidatesTokensDetails": [
+     {
+      "modality": "TEXT",
+      "tokenCount": 10
+     }
+    ]
+   },
+   "proxy_body_raw": "{\"id\":\"offlineSyntheticResponseId01\",\"created\":1797867490,\"model\":\"gemini-3.5-flash\",\"object\":\"chat.completion\",\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Synthetic answer.\",\"role\":\"assistant\",\"images\":[],\"thinking_blocks\":[]},\"provider_specific_fields\":{\"native_finish_reason\":\"STOP\"}}],\"usage\":{\"completion_tokens\":10,\"prompt_tokens\":30,\"total_tokens\":40,\"completion_tokens_details\":{\"text_tokens\":10},\"prompt_tokens_details\":{\"text_tokens\":30,\"image_tokens\":0}},\"vertex_ai_grounding_metadata\":[],\"vertex_ai_url_context_metadata\":[],\"vertex_ai_safety_results\":[],\"vertex_ai_citation_metadata\":[]}",
+   "headers": {
+    "x-litellm-model-group": "gemini-3.5-flash",
+    "x-litellm-model-name": "vertex_ai/gemini-3.5-flash",
+    "x-litellm-model-id": "woow-vertex-gemini-3-5-flash-01",
+    "x-litellm-attempted-retries": "0",
+    "x-litellm-attempted-fallbacks": "0",
+    "x-litellm-response-cost": "0.000135",
+    "x-litellm-response-cost-original": "0.000135",
+    "x-litellm-response-cost-input": "4.5e-05",
+    "x-litellm-response-cost-output": "9e-05"
+   }
+  }
+ ]
+}

@@ -22,7 +22,15 @@ from token_plan_direct_audit import ResponseEvidence, SpendEntry
 from token_plan_direct_budget import Budget
 from token_plan_direct_contract import AdapterError, prepare_request
 
-PEER = "10.42.2.81"
+SOURCES = "10.42.0.0/16"
+POLICY = "d" * 64
+# /proc/net/route of a k3s pod on the node owning 10.42.3.0/24.
+K3S_ROUTES = (
+    "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+    "eth0\t00000000\t01032A0A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+    "eth0\t00002A0A\t01032A0A\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+    "eth0\t00032A0A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+)
 IP = "192.0.2.99"
 WORKSPACE = "fixture-workspace"
 INSTANCE = "fixture-litellm"
@@ -85,7 +93,7 @@ class ManifestTests(unittest.TestCase):
     def test_private_routes_are_exact_tcp_peers(self):
         rules = [
             item
-            for item in _render(PEER, IP, WORKSPACE, INSTANCE)
+            for item in _render(IP, WORKSPACE, INSTANCE)
             if item["kind"] == "NetworkPolicy"
         ]
         bridge, relay, supplier = rules
@@ -119,7 +127,7 @@ class ManifestTests(unittest.TestCase):
         )
 
     def test_init_precedes_single_writer_and_is_unselected(self):
-        objects = _render(PEER, IP, WORKSPACE, INSTANCE)
+        objects = _render(IP, WORKSPACE, INSTANCE)
         self.assertEqual(
             [item["kind"] for item in objects],
             [
@@ -200,17 +208,23 @@ class ManifestTests(unittest.TestCase):
             self.assertIs(auth_mount["readOnly"], True)
 
     def test_config_map_uses_only_direct_sources_and_is_content_addressed(self):
-        def config_for(peer):
+        def config_for():
             return next(
                 obj
-                for obj in _render(peer, IP, WORKSPACE, INSTANCE)
+                for obj in _render(IP, WORKSPACE, INSTANCE)
                 if obj["kind"] == "ConfigMap"
             )
 
-        config = config_for(PEER)
+        config = config_for()
         self.assertIs(config["immutable"], True)
+        bridge = _render(IP, WORKSPACE, INSTANCE)[0]
         self.assertEqual(
-            json.loads(config["data"]["config.json"]), {"peer": PEER, "ip": IP}
+            json.loads(config["data"]["config.json"]),
+            {
+                "sources": SOURCES,
+                "ip": IP,
+                "ingress_policy": deploy.ingress_policy_digest(bridge),
+            },
         )
         modules = {f"token_plan_{module}.py" for module in deploy.MODULES}
         self.assertEqual(set(config["data"]), modules | {"config.json"})
@@ -221,24 +235,19 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(
             config["metadata"]["name"], deploy.APP + "-" + expected_hash[:16]
         )
-        self.assertEqual(config_for(PEER), config)
-        self.assertNotEqual(
-            config_for("10.42.2.82")["metadata"]["name"], config["metadata"]["name"]
-        )
+        self.assertEqual(config_for(), config)
 
     def test_invalid_pins_are_refused_and_member_bearer_is_only_in_serve(self):
         for args, kwargs in (
-            (("10.43.0.1", IP, WORKSPACE, INSTANCE), {}),
-            (("::1", IP, WORKSPACE, INSTANCE), {}),
-            ((PEER, "192.0.2.100", WORKSPACE, INSTANCE), {}),
-            ((PEER, IP, "other-workspace", INSTANCE), {}),
-            ((PEER, IP, WORKSPACE, "other-instance"), {}),
-            ((PEER, IP, WORKSPACE, INSTANCE), {"channel_secret": "unrelated-secret"}),
+            (("192.0.2.100", WORKSPACE, INSTANCE), {}),
+            ((IP, "other-workspace", INSTANCE), {}),
+            ((IP, WORKSPACE, "other-instance"), {}),
+            ((IP, WORKSPACE, INSTANCE), {"channel_secret": "unrelated-secret"}),
         ):
             with self.subTest(args=args, kwargs=kwargs), self.assertRaises(ValueError):
                 _render(*args, **kwargs)
         objects = _render(
-            PEER, IP, WORKSPACE, INSTANCE, channel_secret=deploy.APP + "-member"
+            IP, WORKSPACE, INSTANCE, channel_secret=deploy.APP + "-member"
         )
         self.assertEqual(
             len(objects[-3]["spec"]["volumes"][1]["projected"]["sources"]), 1
@@ -282,13 +291,20 @@ class ServiceTests(unittest.TestCase):
             patch("socket.socket", side_effect=AssertionError("network disallowed"))
         )
         self.enterContext(patch.object(service, "DIRECTORY", self.directory))
+        self.enterContext(
+            patch.object(
+                service, "ROUTES", SimpleNamespace(read_text=lambda _: K3S_ROUTES)
+            )
+        )
         self.enterContext(patch.object(service.os, "umask"))
         self.enterContext(
             patch.object(
                 service,
                 "Path",
                 return_value=SimpleNamespace(
-                    read_bytes=lambda: json.dumps({"ip": IP, "peer": PEER}).encode(),
+                    read_bytes=lambda: json.dumps(
+                        {"ip": IP, "sources": SOURCES, "ingress_policy": POLICY}
+                    ).encode(),
                 ),
             )
         )
@@ -494,10 +510,34 @@ class ServiceTests(unittest.TestCase):
                 check_lock
             )
             service.run("--serve")
-            peer, token, dispatch = server.call_args.args
-            self.assertEqual((peer, token), (PEER, "synthetic-bearer"))
+            sources, token, dispatch = server.call_args.args
+            self.assertEqual((sources, token), (SOURCES, "synthetic-bearer"))
             self.assertTrue(callable(dispatch))
             server.return_value.__exit__.assert_called_once()
+
+    def test_serve_refuses_before_binding_unless_the_node_gateway_is_refused(self):
+        self.create()
+        docker = K3S_ROUTES.replace("01032A0A", "010011AC", 2)  # 172.17.0.1
+        pod_like = K3S_ROUTES.replace("01032A0A", "02032A0A", 2)  # 10.42.3.2
+
+        def missing(_):
+            raise FileNotFoundError("/proc/net/route")
+
+        for routes in (
+            SimpleNamespace(read_text=lambda _: docker),
+            SimpleNamespace(read_text=lambda _: pod_like),
+            SimpleNamespace(read_text=lambda _: ""),
+            SimpleNamespace(read_text=missing),
+        ):
+            with (
+                self.subTest(routes=routes),
+                patch.object(service, "ROUTES", routes),
+                patch.object(service, "make_server") as server,
+                self.assertRaisesRegex(AdapterError, "^live_gateway$"),
+            ):
+                service.run("--serve")
+            server.assert_not_called()
+        self.assertEqual(service._failure(AdapterError("live_gateway")), "live_gateway")
 
     def test_private_ledger_tightens_mode_and_rejects_aliased_database(self):
         self.create()
