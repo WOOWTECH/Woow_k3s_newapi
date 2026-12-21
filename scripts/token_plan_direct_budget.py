@@ -18,7 +18,9 @@ from pathlib import Path
 
 from token_plan_direct_audit import ResponseEvidence, SpendEntry, reconcile_native_spend
 
-_MODELS = frozenset(("woowtech-ai-claude-opus-5-5", "woowtech-ai-claude-sonnet-5-5"))
+_MODELS = frozenset(
+    ("woowtech-ai-claude-opus-5-5", "woowtech-ai-claude-sonnet-5-5", "gemini-3.5-flash")
+)
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _MAX_INTEGER = 2**63 - 1
 _VERSION = 1

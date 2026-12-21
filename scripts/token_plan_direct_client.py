@@ -25,7 +25,14 @@ from token_plan_direct_contract import (
     validate_response,
     verify_billing,
 )
-from token_plan_direct_price import DEPLOYMENTS, validate_cost
+from token_plan_direct_price import (
+    DEPLOYMENTS,
+    GEMINI,
+    MODEL_NAMES,
+    OPUS,
+    SONNET,
+    validate_cost,
+)
 
 _SERVICE_IP_DIGEST = "c7053e7122069db3e29da8f440ec2b14de0e427ea4afe077af1a3da79a7a2f22"
 _PORT = 4000
@@ -37,6 +44,10 @@ _PROVIDER_PREFIXES = ("sk-or-", "sk-proj-", "sk-svcacct-", "sk-ant-", "sk-admin-
 _UNIT_ROUNDOFF = 2.0**-53
 _MAX_FLOAT_BOUND_NANO = 99
 _AMOUNT = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,20})?(?:[eE][+-]?[0-9]{1,2})?", re.ASCII)
+# The bridge key lists exactly the Claude pair, or the pair and Gemini. Both are
+# accepted so the key grant and the bridge rollout can happen in either order.
+_KEY_MODELS = (sorted((OPUS, SONNET)), sorted((OPUS, SONNET, GEMINI)))
+_PROVIDERS = {GEMINI: "vertex_ai"}
 _ROUTE_OVERRIDES = (
     "aliases",
     "model_aliases",
@@ -171,6 +182,7 @@ class Client:
     _rpm = 6
     _tpm = 16384
     _tolerant = False
+    _granted = frozenset()
 
     def __init__(self, service_ip: str, key: str, alias: str):
         try:
@@ -199,6 +211,10 @@ class Client:
     @property
     def key_digest(self) -> str:
         return self._key_digest
+
+    def serves(self, model: str) -> bool:
+        """Whether the last verified key listed this model. Check before a hold."""
+        return model in self._granted
 
     def _call(self, body=None, model=None):
         paid = body is not None
@@ -243,7 +259,10 @@ class Client:
                             _require(
                                 header("model-group") == model
                                 and header("model-name")
-                                == "anthropic/" + model.removeprefix("woowtech-ai-"),
+                                == MODEL_NAMES.get(
+                                    model,
+                                    "anthropic/" + model.removeprefix("woowtech-ai-"),
+                                ),
                                 "direct_model",
                             )
                             deployment = header("model-id")
@@ -270,6 +289,7 @@ class Client:
 
     def check_key(self, recorded=None) -> int:
         """Verify the dedicated LiteLLM virtual key and return current spend in nano-USD."""
+        self._granted = frozenset()
         data, _ = self._call()
         info = data.get("info")
         _require(
@@ -282,7 +302,7 @@ class Client:
         _require(
             type(models) is list
             and all(type(model) is str for model in models)
-            and sorted(models) == sorted(DEPLOYMENTS)
+            and sorted(models) in _KEY_MODELS
             and type(info.get("rpm_limit")) is int
             and info["rpm_limit"] == self._rpm
             and type(info.get("tpm_limit")) is int
@@ -311,9 +331,11 @@ class Client:
             and expiration.timestamp() >= self._valid_until,
             "live_key_expiry",
         )
-        return aggregate_nano(
+        spend = aggregate_nano(
             info.get("spend"), recorded, limit=self._cap, tolerant=self._tolerant
         )
+        self._granted = frozenset(models)
+        return spend
 
     def complete(self, prepared: PreparedRequest) -> tuple[dict, ResponseEvidence]:
         _require(type(prepared) is PreparedRequest, "prepared_request")
@@ -340,7 +362,7 @@ def _receipt(prepared, response_id, usage, cost, deployment):
     return ResponseEvidence(
         request_id_sha256=sha256(response_id.encode("ascii")).hexdigest(),
         model=prepared.model,
-        provider="anthropic",
+        provider=_PROVIDERS.get(prepared.model, "anthropic"),
         deployment_id_sha256=deployment,
         input_tokens=usage["prompt_tokens"],
         output_tokens=usage["completion_tokens"],

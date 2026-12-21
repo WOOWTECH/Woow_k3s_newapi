@@ -15,9 +15,15 @@ MAX_CONTEXT = 8192
 MAX_OUTPUT = 1024
 _OPUS = "woowtech-ai-claude-opus-5-5"
 _SONNET = "woowtech-ai-claude-sonnet-5-5"
+_GEMINI = "gemini-3.5-flash"
 # Each pair is the worst-case input and output reserve rate in nanoUSD/token.
 # Opus includes the maximum cache write rate. Sonnet reserves at nominal rates.
-_RESERVE_RATES = {_OPUS: (8000, 20_000), _SONNET: (3000, 15_000)}
+# Gemini reserves at its exact standard input (above cache read) and output.
+_RESERVE_RATES = {
+    _OPUS: (8000, 20_000),
+    _SONNET: (3000, 15_000),
+    _GEMINI: (1500, 9000),
+}
 _REQUEST_FIELDS = {
     "model",
     "messages",
@@ -220,6 +226,8 @@ def _details(usage, name, metrics, zero_fields):
 
 
 def _usage(prepared, usage, all_reasoning=False):
+    if prepared.model == _GEMINI:
+        usage = _vertex_usage(usage)
     _require(
         type(usage) is dict
         and usage.keys()
@@ -279,7 +287,87 @@ def _usage(prepared, usage, all_reasoning=False):
     expected_cost = 0
     if prepared.model == _OPUS:
         expected_cost = (prompt - cached) * 4000 + cached * 200 + output * 20_000
+    if prepared.model == _GEMINI:
+        # Odoo's Gemini path needs the visible-token subtotal beside reasoning
+        # to prove completion includes it. Both subtotals were proven above.
+        for name, details in (
+            ("prompt_tokens_details", prompt_details),
+            ("completion_tokens_details", completion_details),
+        ):
+            if "text_tokens" in details:
+                safe.setdefault(name, {})["text_tokens"] = details["text_tokens"]
+        expected_cost = (prompt - cached) * 1500 + cached * 150 + output * 9000
     return safe, expected_cost
+
+
+# svc203 (LiteLLM 1.104.0 VertexGeminiConfig) usage, as captured in phase1b/resp
+# and accepted by Odoo 9fb90ee: unpriced modalities and tool-use prompt tokens
+# only as null or 0; prompt text_tokens is the uncached part.
+_VERTEX_UNPRICED = ("image_tokens", "audio_tokens", "video_tokens", "tool_use_tokens")
+_VERTEX_DETAILS = {
+    "prompt_tokens_details": {"cached_tokens", "text_tokens", *_VERTEX_UNPRICED},
+    "completion_tokens_details": {
+        "reasoning_tokens",
+        "text_tokens",
+        "image_tokens",
+        "audio_tokens",
+        "video_tokens",
+        "accepted_prediction_tokens",
+        "rejected_prediction_tokens",
+    },
+}
+
+
+def _vertex_usage(usage):
+    """Canonicalize Vertex usage and prove its subtotals. Fails closed as usage.
+
+    Text plus cache equals prompt; visible text plus reasoning equals
+    completion, so reasoning is billed as output. Reasoning reported without
+    the visible subtotal cannot prove that and is refused.
+    """
+    _require(
+        type(usage) is dict
+        and usage.keys() <= _USAGE_TOTALS | _VERTEX_DETAILS.keys() | {_CACHE_READ},
+        "usage",
+    )
+    usage = dict(usage)
+    for name, allowed in _VERTEX_DETAILS.items():
+        details = usage.pop(name, None)
+        if details is None:
+            continue
+        _require(type(details) is dict and details.keys() <= allowed, "usage")
+        kept = {}
+        for key, value in details.items():
+            if key in _VERTEX_UNPRICED:
+                _require(value is None or _count(value, 0, 0), "usage")
+            elif value is not None:
+                kept[key] = value
+        usage[name] = kept
+    prompt, output = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    _require(_count(prompt, 0, MAX_CONTEXT) and _count(output, 0, MAX_CONTEXT), "usage")
+    prompt_details = usage.get("prompt_tokens_details", {})
+    cached = prompt_details.get("cached_tokens", usage.get(_CACHE_READ, 0))
+    text = prompt_details.get("text_tokens")
+    _require(
+        text is None
+        or _count(cached, 0, prompt)
+        and _count(text, 0, prompt)
+        and text + cached == prompt,
+        "usage",
+    )
+    completion_details = usage.get("completion_tokens_details", {})
+    reasoning = completion_details.get("reasoning_tokens", 0)
+    text = completion_details.get("text_tokens")
+    _require(
+        _count(reasoning, 0, output)
+        and (
+            not reasoning
+            if text is None
+            else _count(text, 0, output) and text + reasoning == output
+        ),
+        "usage",
+    )
+    return usage
 
 
 def _private_json(value, remaining, depth=0):
@@ -362,12 +450,107 @@ def verify_billing(
     return response_id, usage
 
 
+# Gemini reply keys besides the shared ones, as Odoo 9fb90ee accepts them. The
+# informational ones are shape-checked and dropped before the shared contract:
+#   top level  vertex_ai_safety_results, vertex_ai_citation_metadata: lists.
+#              vertex_ai_grounding_metadata, vertex_ai_url_context_metadata:
+#              absent, null or [] (an entry means a separately billed tool ran).
+#   choice     provider_specific_fields: exactly {"native_finish_reason": N},
+#              stop with STOP and length with MAX_TOKENS only. It is forwarded.
+#   message    images, annotations: null or [] only. thinking_blocks: thought
+#              summaries. provider_specific_fields: {"thought_signatures": [str]}.
+_VERTEX_INFO = ("vertex_ai_safety_results", "vertex_ai_citation_metadata")
+_VERTEX_EMPTY = ("vertex_ai_grounding_metadata", "vertex_ai_url_context_metadata")
+_VERTEX_TOP = {"id", "object", "created", "model", "choices", "usage", "service_tier"}
+_VERTEX_FINISH = {"stop": "STOP", "length": "MAX_TOKENS"}
+_VERTEX_MESSAGE = {
+    "role",
+    "content",
+    "reasoning_content",
+    "thinking_blocks",
+    "provider_specific_fields",
+    "images",
+    "annotations",
+    "refusal",
+    "tool_calls",
+    "function_call",
+}
+
+
+def _thinking_block(block):
+    return (
+        type(block) is dict
+        and block.keys() <= {"type", "thinking", "signature"}
+        and block.get("type") == "thinking"
+        and type(block.get("thinking")) is str
+        and type(block.get("signature", "")) is str
+    )
+
+
+def _vertex_reply(raw):
+    """Check and drop the Gemini-only reply keys. Returns (raw, native reason)."""
+    _require(
+        type(raw) is dict
+        and raw.keys() <= _VERTEX_TOP | {*_VERTEX_INFO, *_VERTEX_EMPTY}
+        and raw.get("service_tier") in (None, "default")
+        and all(type(raw.get(name, [])) is list for name in _VERTEX_INFO)
+        and all(raw.get(name) in (None, []) for name in _VERTEX_EMPTY),
+        "response_shape",
+    )
+    raw = {key: value for key, value in raw.items() if key in _VERTEX_TOP}
+    choices = raw.get("choices")
+    _require(
+        type(choices) is list and len(choices) == 1 and type(choices[0]) is dict,
+        "response_choice",
+    )
+    choice = dict(choices[0])
+    native = choice.pop("provider_specific_fields", None)
+    finish = choice.get("finish_reason")
+    _require(
+        type(native) is dict
+        and native.keys() == {"native_finish_reason"}
+        and type(finish) is str
+        and finish in _VERTEX_FINISH
+        and native["native_finish_reason"] == _VERTEX_FINISH[finish],
+        "response_choice",
+    )
+    message = choice.get("message")
+    _require(
+        type(message) is dict and message.keys() <= _VERTEX_MESSAGE, "response_message"
+    )
+    message = dict(message)
+    blocks = message.get("thinking_blocks")
+    fields = message.get("provider_specific_fields")
+    _require(
+        all(message.pop(name, None) in (None, []) for name in ("images", "annotations"))
+        and (
+            blocks is None
+            or type(blocks) is list
+            and all(map(_thinking_block, blocks))
+        )
+        and (
+            fields is None
+            or type(fields) is dict
+            and fields.keys() == {"thought_signatures"}
+            and type(fields["thought_signatures"]) is list
+            and all(type(item) is str and item for item in fields["thought_signatures"])
+        ),
+        "response_message",
+    )
+    choice["message"] = message
+    raw["choices"] = [choice]
+    return raw, native["native_finish_reason"]
+
+
 def validate_response(
     prepared: PreparedRequest, raw_dict: dict, cost_nano: int
 ) -> dict:
     """Verify LiteLLM usage and exact metered cost, then project an Odoo reply."""
     _require(type(prepared) is PreparedRequest, "prepared_request")
     _require(_count(cost_nano, 0, prepared.max_cost_nano), "cost")
+    gemini = prepared.model == _GEMINI
+    if gemini:
+        raw_dict, native = _vertex_reply(raw_dict)
     _require(
         type(raw_dict) is dict
         and raw_dict.keys()
@@ -412,6 +595,7 @@ def validate_response(
     # no text at all: every output token was thinking. LiteLLM billed it, so it
     # is an empty answer rather than a refusal. Other empty answers are refused.
     truncated = finish == "length"
+    thinking_only = content is None
     if content is None and truncated:
         content = ""
     remaining = MAX_RESPONSE_BYTES - _text_size(
@@ -428,7 +612,7 @@ def validate_response(
     )
     _require(cost_nano == expected_cost, "cost")
     _check_response_size(raw_dict)
-    return {
+    reply = {
         "id": response_id,
         "object": "chat.completion",
         "created": created,
@@ -442,3 +626,18 @@ def validate_response(
         ],
         "usage": usage,
     }
+    if gemini:
+        # As Odoo: thinking text needs reasoning tokens, and a null answer is
+        # accepted only when every output token was reasoning.
+        details = usage.get("completion_tokens_details", {})
+        reasoning = details.get("reasoning_tokens", 0)
+        thoughts = message.get("thinking_blocks") or message.get("reasoning_content")
+        _require(reasoning or not thoughts, "usage")
+        _require(
+            not thinking_only or reasoning == usage["completion_tokens"],
+            "response_text",
+        )
+        reply["choices"][0]["provider_specific_fields"] = {
+            "native_finish_reason": native
+        }
+    return reply

@@ -70,6 +70,9 @@ def dispatcher(client, budget):
             # Reject an unexpected external debit or any unrecovered hold.
             state = budget.report()
             used = client.check_key(budget.ordered_costs)
+            if not client.serves(prepared.model):
+                # Gemini before the key lists it: refuse with no hold or call.
+                raise AdapterError("live_model_scope")
             if (
                 state["pending"]
                 or used > state["cost_nano"]
@@ -113,6 +116,8 @@ def general_dispatcher(client, budget):
                 budget.void_settled_hold(SETTLE_SECONDS, posted)
                 state = budget.report()
             used = client.check_key(budget.ordered_costs)
+            if not client.serves(prepared.model):
+                raise AdapterError("live_model_scope")
             if (
                 state["pending"]
                 or used > state["cost_nano"]
