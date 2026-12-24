@@ -1,0 +1,44 @@
+# nsmove ExternalName shims (DESIGN §3.5), NOT part of any Helm release.
+# Created in the OLD namespace new-api right after `helm uninstall newapi -n new-api`,
+# by scripts in the same invocation (shim_cutover.sh):
+#   kubectl -n new-api create -f deploy/nsmove/shims-prod.yaml
+# Existing clients keep their URLs (Odoo PROXY_URL, Cloudflare origin) and land
+# on the release in paas-system. ExternalName and a ClusterIP Service of the same name
+# cannot coexist: the old release must be uninstalled first. Rollback deletes
+# them (kubectl -n new-api delete -f ...). Removal conditions: DESIGN §5.4.
+apiVersion: v1
+kind: Service
+metadata:
+  name: newapi-proxy
+  namespace: new-api
+  labels:
+    app.kubernetes.io/part-of: woow-k3s-newapi
+  annotations:
+    woowtech.io/nsmove-shim: prod-payg
+spec:
+  type: ExternalName
+  externalName: newapi-proxy.paas-system.svc.cluster.local
+  ports:
+    - name: http
+      port: 8080
+      protocol: TCP
+    - name: admin
+      port: 8081
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: newapi
+  namespace: new-api
+  labels:
+    app.kubernetes.io/part-of: woow-k3s-newapi
+  annotations:
+    woowtech.io/nsmove-shim: prod-payg
+spec:
+  type: ExternalName
+  externalName: newapi.paas-system.svc.cluster.local
+  ports:
+    - name: http
+      port: 3000
+      protocol: TCP

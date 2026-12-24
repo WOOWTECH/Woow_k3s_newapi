@@ -242,6 +242,13 @@ proxy:
   #          operator: In
   #          values: [server, cron]
   clients: []
+  # nsmove D1, for a release installed in the Odoo namespace itself: set
+  #   ingress:
+  #     sameNamespace: true
+  # (and leave clients empty) to admit every pod of the release namespace on
+  # 8080/8081 only, nothing from other namespaces. Deliberately no default
+  # here: checksum/config hashes all of proxy, so a default would restart
+  # every existing proxy. Unset means false (deploy/woow-k3s{-stg,}-paas.yaml).
   # Memory worst case (extra/newapi-proxy/README.md): ~50 MiB base + bodies
   # being read (128 connections x ~0.5 MiB) + responses (46 in flight x 2 x
   # 1 MiB cap) ~= 210 MiB; 384Mi leaves room, so an OOM never turns an

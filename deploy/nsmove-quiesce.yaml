@@ -1,0 +1,17 @@
+# nsmove "quiesce" overlay (DESIGN §3.4): reinstalling the old release on a
+# stale DB during rollback (R-S5b / R-DONE), and parking the new release after
+# a rollback (DESIGN §10.2 step 8). Everything in nsmove-dark.yaml plus
+# proxy.enabled=false, so no client can reach the master at all:
+#   helm install newapi ./chart -n new-api-stg -f deploy/woow-k3s-stg.yaml -f deploy/nsmove-quiesce.yaml
+# Known effect (DESIGN §10.2 step 8, review-v21 C1): an *upgrade* of an existing
+# release with this overlay drops PROXY_VALKEY_PASSWORD from newapi-secrets
+# (the chart renders it only with the proxy on). Sync it back before turning the
+# proxy on again (RUNBOOK-1 §9 step 8). An install that adopts an existing
+# Secret does not delete the key.
+# NO backup key, for the same reason as nsmove-dark.yaml.
+cloudflared:
+  enabled: false
+retention:
+  suspend: true
+proxy:
+  enabled: false

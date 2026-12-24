@@ -5,7 +5,13 @@
 # is the FIRST thing to run when the PaaS canary fails or type=5 errors rise
 # (docs/OPERATIONS.md). Read-only: `kubectl diff` is a server-side dry run.
 #
-#   scripts/check-drift.sh [--context <ctx>] [file ...]
+#   scripts/check-drift.sh [--context <ctx>] [--nsmove-stg] [--nsmove-prod] [file ...]
+#
+# nsmove (release moved into the Odoo namespace): once its S2 has created the
+# new-namespace allow in paas-ws-32e92be2, add --nsmove-stg (item 1) or
+# --nsmove-prod (item 2) so the default list also checks
+# deploy/litellm-from-newapi-paas{-stg,}-ingress.yaml. Not by default: before
+# S2 the object does not exist and would read as drift.
 #
 # Exit: 0 every file matches the cluster, 1 drift (diff printed), 2 error.
 set -uo pipefail
@@ -16,10 +22,19 @@ if [ "${1:-}" = "--context" ]; then
   ctx=(--context "$2")
   shift 2
 fi
+extra=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --nsmove-stg) extra+=(deploy/litellm-from-newapi-paas-stg-ingress.yaml); shift ;;
+    --nsmove-prod) extra+=(deploy/litellm-from-newapi-paas-ingress.yaml); shift ;;
+    *) break ;;
+  esac
+done
 files=("$@")
 if [ ${#files[@]} -eq 0 ]; then
   files=(deploy/litellm-from-newapi-ingress.yaml deploy/litellm-from-newapi-stg-ingress.yaml)
 fi
+files+=("${extra[@]}")
 
 rc=0
 for f in "${files[@]}"; do

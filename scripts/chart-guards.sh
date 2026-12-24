@@ -93,6 +93,16 @@ EOF
             values: [server, cron]
 EOF
 
+# nsmove D1: proxy.ingress.sameNamespace admits the whole release namespace on
+# 8080/8081 only; then a clients list is refused (it would be dead weight that
+# looks like a restriction), and the flag must be a real boolean.
+printf '  ingress:\n    sameNamespace: true\n' > "$tmp/samens"
+{ head_; cat "$tmp/samens"; } | check same-ns-no-clients pass -
+{ head_; cat "$tmp/samens"; odoo_client; } | check same-ns-with-clients fail "proxy.clients must be empty"
+{ head_; printf '  ingress:\n    sameNamespace: "true"\n'; } | check same-ns-string fail "proxy.ingress.sameNamespace must be a boolean"
+{ head_; printf '  ingress:\n    sameNamespace: false\n'; } | check same-ns-false-no-clients fail "proxy.clients must list"
+{ head_; printf '  ingress:\n    sameNamespace: false\n'; odoo_client; } | check same-ns-false-clients pass -
+
 n=0
 for rx in '^.+$' '^wp\d{10}$|^root$' '^w.*$' '^(wp|ws)\d{10}$' '^wp\S{10}$' '^wp\d{10}' '^[a-z]{2}\d{10}$'; do
   n=$((n + 1))

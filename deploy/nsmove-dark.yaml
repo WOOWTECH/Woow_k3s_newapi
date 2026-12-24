@@ -1,0 +1,14 @@
+# nsmove "dark" overlay (DESIGN §3.4): the new-namespace release before cutover.
+# Layer it after the site values file:
+#   helm install newapi ./chart -n paas-stg-system -f deploy/woow-k3s-stg-paas.yaml -f deploy/nsmove-dark.yaml
+# - cloudflared off: no public entry while the DB is empty or not yet the truth;
+# - retention suspended.
+# It deliberately has NO backup key: backup.suspend=true is refused by
+# templates/maintenance-guards.yaml unless an active encrypted backup with a
+# restore verification exists. The pg-backup CronJob is suspended with
+# kubectl patch after install/upgrade instead (RUNBOOK-1 BKOFF).
+# CI (scripts/nsmove-render-check.sh) fails if a backup key is added here.
+cloudflared:
+  enabled: false
+retention:
+  suspend: true
