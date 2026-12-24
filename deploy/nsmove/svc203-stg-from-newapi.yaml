@@ -1,0 +1,33 @@
+# stg LiteLLM (release svc203-stg, paas-stg-system) ingress from the moved stg
+# new-api master: LITELLM-STG-DESIGN §4 N2. NOT applied by nsmove item 1: item
+# 1 keeps the upstream on svc203 (RUNBOOK-1 P17 (d)). Apply it together with
+# the channel switch to svc203-stg-litellm and the matching
+# networkPolicy.upstreams change in deploy/woow-k3s-stg-paas.yaml (N5).
+# The svc203-stg pod labels are inferred from the prod svc203 release (same
+# chart, fullname <release>-litellm); read them back before applying:
+#   kubectl -n paas-stg-system get pods -l app.kubernetes.io/instance=svc203-stg --show-labels
+#   kubectl -n paas-stg-system create -f deploy/nsmove/svc203-stg-from-newapi.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: svc203-stg-from-newapi
+  namespace: paas-stg-system
+  labels:
+    app.kubernetes.io/part-of: woow-k3s-newapi
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: svc203-stg
+      app.kubernetes.io/name: litellm
+      app.kubernetes.io/component: app
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: newapi
+              app.kubernetes.io/instance: newapi
+              newapi.woowtech.io/serves-relay: "true"
+      ports:
+        - protocol: TCP
+          port: 4000

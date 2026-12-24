@@ -1,0 +1,32 @@
+# Applied in the LiteLLM namespace (not part of the Helm release); staging new-api
+# after the nsmove into paas-stg-system. nsmove item 1 (S2), ADD only, owner authorization required
+# (paas-ws-32e92be2 is a prod tenant namespace; DESIGN §4.4, Q24):
+#   kubectl -n paas-ws-32e92be2 create -f deploy/litellm-from-newapi-paas-stg-ingress.yaml
+# The pre-move litellm-from-newapi-stg-ingress.yaml stays until the rollback retention ends.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: litellm-from-newapi-paas-stg-ingress
+  namespace: paas-ws-32e92be2
+  labels:
+    app.kubernetes.io/part-of: woow-k3s-newapi
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: svc-a8389061
+      app.kubernetes.io/name: litellm
+      app.kubernetes.io/component: app
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: paas-stg-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: newapi
+              app.kubernetes.io/instance: newapi
+              newapi.woowtech.io/serves-relay: "true"
+      ports:
+        - protocol: TCP
+          port: 4000

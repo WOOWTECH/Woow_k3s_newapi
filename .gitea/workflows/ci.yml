@@ -75,6 +75,27 @@ jobs:
       - name: newapi-proxy chart guards
         run: scripts/chart-guards.sh
 
+      # nsmove (New API release into the Odoo namespace, DESIGN §3.4/§4.1):
+      # {CUR,TGT}x{base,dark,quiesce} render, quiesce has no proxy, dark no
+      # cloudflared, master Deployment unchanged, overlays carry no backup key,
+      # D1 proxy NetworkPolicy shape. A change that touches the nsmove files
+      # also proves the existing deployments render byte-identically to the base.
+      - name: nsmove render contract
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags origin "${{ github.base_ref }}"
+            base="origin/${{ github.base_ref }}"
+          else
+            base="HEAD~1"
+          fi
+          if git diff --name-only "$(git merge-base "$base" HEAD)" HEAD \
+              | grep -Eq '^(deploy/nsmove|deploy/woow-k3s(-stg)?-paas\.yaml$|scripts/nsmove_render_check\.py$)'; then
+            python3 scripts/nsmove_render_check.py --base-ref "$(git merge-base "$base" HEAD)"
+          else
+            python3 scripts/nsmove_render_check.py
+          fi
+
       - name: Scripts parse
         run: |
           set -euo pipefail

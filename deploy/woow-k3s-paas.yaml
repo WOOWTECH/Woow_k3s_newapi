@@ -1,0 +1,57 @@
+# Production values for woow-k3s after the nsmove (item 2): release newapi in
+# namespace paas-system, next to the platform Odoo. Copied from
+# deploy/woow-k3s.yaml with only proxy.ingress.sameNamespace: true and no
+# proxy.clients (D1). Not used before item 2 (RUNBOOK-2-4).
+#   helm upgrade --install newapi ./chart -n paas-system -f deploy/woow-k3s-paas.yaml
+publicUrl: https://newapi.woowtech.io
+
+networkPolicy:
+  upstreams:
+    # WoowTech's own LiteLLM in the PaaS (workspace 37, service 203).
+    # Its namespace carries the matching ingress allow
+    # (deploy/litellm-from-newapi-ingress.yaml).
+    - name: litellm-svc203
+      namespace: paas-ws-32e92be2
+      podLabels:
+        app.kubernetes.io/instance: svc-a8389061
+        app.kubernetes.io/name: litellm
+        app.kubernetes.io/component: app
+      port: 4000
+
+backup:
+  schedule: "45 3 * * *"
+  keepDays: 7
+  suspend: false
+
+# NA-07 stg-first rollout; original daily backup above remains active.
+encryptedBackup:
+  enabled: false
+  schedule: "45 */6 * * *"
+  keepDays: 7
+  suspend: true
+  pruneEnabled: false
+
+retention:
+  enabled: true
+  suspend: false
+
+# NA-05 preparation only: no proxy workloads/NetworkPolicies/Valkey ACL yet.
+# Do not copy the scratch enabled candidate into this file. Activation is a
+# separate reviewed PR after owner Secrets/identity/expiry and contract gates.
+proxy:
+  enabled: true
+  replicas: 2
+  image:
+    tag: 3947d2b08d0813a2fae9f120e8fa67990f86c4cb
+    digest: sha256:0fdf5e12da8c8fec9d4b1650d2a134d6dc58d1ba86b82d54ea62b8b6fb8ce3bd
+  imagePullSecrets:
+    - name: newapi-proxy-registry
+  patsSecret: newapi-proxy-pats
+  hmacSecret: newapi-proxy-hmac
+  usernameRegex: '^wp\d{10}$'
+  tenantIpRange: 198.18.1.0-198.19.255.255
+  apExpiresAt: "1808450171"
+  opExpiresAt: "1808450171"
+  # D1: every pod of paas-system on 8080/8081 only (no clients list).
+  ingress:
+    sameNamespace: true

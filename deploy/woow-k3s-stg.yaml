@@ -1,3 +1,6 @@
+# nsmove 2026-12: this release moved to paas-stg-system (deploy/woow-k3s-stg-paas.yaml).
+# This file is kept only to reinstall new-api-stg during the rollback retention
+# period; do not run helm upgrade against new-api-stg with it.
 # Staging values for woow-k3s (release newapi, namespace new-api-stg).
 # Used by the PaaS "AI 模型" tab on staging. The connector attaches to the
 # dormant staging tunnel, whose remote ingress is only http_status:404. No

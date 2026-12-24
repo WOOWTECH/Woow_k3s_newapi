@@ -27,7 +27,20 @@ templates/valkey.yaml).
 {{- if and $img.tag (not (regexMatch "^[0-9a-f]{40}$" $img.tag)) }}
 {{- fail "proxy.image.tag must be empty or the 40-hex commit sha (never latest)" }}
 {{- end }}
-{{- if not $p.clients }}
+{{- /* D1 (nsmove): proxy.ingress.sameNamespace=true admits every pod of the
+release namespace on 8080/8081 only (podSelector: {}, no namespaceSelector),
+for a release that lives in the Odoo namespace. No default in values.yaml:
+checksum/config hashes all of .Values.proxy, so a default would restart every
+existing proxy. Unset or false renders exactly as before. */}}
+{{- $sameNs := dig "ingress" "sameNamespace" false $p }}
+{{- if not (kindIs "bool" $sameNs) }}
+{{- fail "proxy.ingress.sameNamespace must be a boolean" }}
+{{- end }}
+{{- if $sameNs }}
+{{- if $p.clients }}
+{{- fail "proxy.ingress.sameNamespace=true already admits every pod in the namespace: proxy.clients must be empty" }}
+{{- end }}
+{{- else if not $p.clients }}
 {{- fail "proxy.clients must list the Odoo pods allowed to call the proxy" }}
 {{- end }}
 {{- range $p.clients }}
@@ -292,6 +305,10 @@ spec:
   policyTypes: ["Ingress", "Egress"]
   ingress:
     - from:
+        {{- if $sameNs }}
+        # D1: every pod in this namespace (Odoo web/cron, helm test), these two ports only
+        - podSelector: {}
+        {{- else }}
         {{- range $p.clients }}
         # {{ .name }}
         - namespaceSelector:
@@ -302,6 +319,7 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "newapi.selector" (list . "test") | nindent 14 }}
+        {{- end }}
       ports:
         - { protocol: TCP, port: 8080 }
         - { protocol: TCP, port: 8081 }
@@ -320,6 +338,9 @@ spec:
       ports:
         - { protocol: TCP, port: 6379 }
     - to:
+        {{- if $sameNs }}
+        - podSelector: {}
+        {{- else }}
         {{- range $p.clients }}
         - namespaceSelector:
             {{- toYaml .namespaceSelector | nindent 12 }}
@@ -329,6 +350,7 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "newapi.selector" (list . "test") | nindent 14 }}
+        {{- end }}
       ports:
         - { protocol: TCP, port: 32768, endPort: 60999 }
 {{- end }}

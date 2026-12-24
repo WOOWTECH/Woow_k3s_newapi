@@ -594,6 +594,18 @@ $B apply-channels --dry-run
 - **Secret 一律用 create／replace 寫入，不要 `kubectl apply`**：apply 會把整個物件（含 token）複製進 `last-applied-configuration` 註解。
 - 經 port-forward 時 new-api 看到的來源 IP 都是 127.0.0.1，登入、verify、建 PAT 共用同一個 20 次／20 分的桶；`newapi_admin.py --creds` 每跑一次就登入一次（並在結束時撤掉 session，但 24 小時 100 個的發出上限照算），常跑的檢查用 PAT。
 
+## 搬進 Odoo namespace（nsmove，2026-12 起）
+
+本人 12-22 定案：兩套 New API 整個 Helm release 搬進 Odoo 所在的 ns（stg：new-api-stg → paas-stg-system；prod：new-api → paas-system）。設計、runbook 和審查在 woow-llm-gcp-vertex `phase3/newapi-ns-move/`（DESIGN v2.3、RUNBOOK-1）。本 repo 只提供下面這些檔，**實際操作照 runbook，不要直接拿這裡的命令執行**：
+
+- `deploy/woow-k3s-stg-paas.yaml`、`deploy/woow-k3s-paas.yaml`：新 ns 用的 values。和舊檔的差別只有 `proxy.ingress.sameNamespace: true`、沒有 `proxy.clients`（D1：同 ns 所有 Pod，只開 8080／8081）；stg 另外 `encryptedBackup.enabled: false`（DESIGN Q15）。
+- `deploy/nsmove-dark.yaml`（cloudflared 關、retention 暫停）、`deploy/nsmove-quiesce.yaml`（再加 `proxy.enabled=false`）：疊在 values 後面用。**兩份都不准加 `backup`**（維運守衛會擋；pg-backup CronJob 一律在 install／upgrade 後用 `kubectl patch` 暫停）。對既有 release 做 quiesce upgrade 會刪掉 `newapi-secrets` 的 `PROXY_VALKEY_PASSWORD`，再打開 proxy 前要照 runbook 同步回原值。
+- `deploy/nsmove/shims-{stg,prod}.yaml`：舊 ns 的 ExternalName（`newapi-proxy`、`newapi`），uninstall 舊 release 後立刻建。
+- `deploy/litellm-from-newapi-paas{-stg,}-ingress.yaml`：svc203 ns 的新增 ingress NP（要本人授權）；建好後 `scripts/check-drift.sh --nsmove-stg`（或 `--nsmove-prod`）一起檢查。舊的 `-ingress` 保留到回退保留期結束。
+- `deploy/nsmove/svc203-stg-from-newapi.yaml`：stg 專用 LiteLLM 那一側的 ingress，等 stg New API 改打 svc203-stg 時才用（不屬於第①件）。
+- `deploy/woow-k3s-stg.yaml` 搬完後只供回退重裝，**不要再對 new-api-stg 跑 helm upgrade**。
+- CI `scripts/nsmove_render_check.py`：組合 render、overlay 不含 backup、D1 形狀；改到 nsmove 檔時另外證明現有 render 逐位元不變。
+
 ## newapi-proxy（PaaS → new-api 的唯一通道）
 
 程式碼與線上契約在 PaaS repo（`woow_paas_platform` 的 `extra/newapi-proxy/README.md`）；本 chart 只負責部署（`chart/templates/proxy.yaml`，`proxy.*` values）。prod 已打開（NA-05，2026-10-25，`deploy/woow-k3s.yaml`）；stg 在 `deploy/woow-k3s-stg.yaml` 打開；Apporo（`deploy/apporo-k3s.yaml`）先休眠，2026-11-18 由它自己的啟用 PR（#47）打開。
