@@ -22,6 +22,16 @@ backup:
   keepDays: 7
 
 newapi:
+  # stg runs the newer upstream image ahead of production (owner 2026-12-24:
+  # upgrade stg New API to the latest release first). Applied to new-api-stg
+  # as Helm rev 12 on 2026-12-24 21:53 +08 (restore point bk-79bcfe6aae5789e7ce07).
+  # Multi-arch index digest; cosign keyless-signed by QuantumNous/new-api
+  # (scripts/verify-image.sh v1.0.0-rc.53 passed 2026-12-25). Production keeps
+  # the chart default (rc.44). Rollback: delete this image block.
+  image:
+    repository: docker.io/calciumion/new-api
+    tag: v1.0.0-rc.53
+    digest: sha256:23e75ce025da34f2cbb9e5f232fb5ee8db511e01d9ccc600771cf9e2e53cec3f
   resources:
     requests:
       cpu: 100m
