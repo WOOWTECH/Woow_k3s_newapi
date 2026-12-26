@@ -30,8 +30,8 @@ RELAY_LABELS = {
 }
 ODOO_LABELS = {INSTANCE: "paas-odoo-platform-stg", COMPONENT: "server"}
 RELAY_IMAGE = (
-    "docker.io/calciumion/new-api:v1.0.0-rc.44@"
-    "sha256:67bf271602177ff31bbb4b34f20d5f33003d3108514bd23412cff66498c05a84"
+    "docker.io/calciumion/new-api:v1.0.0-rc.53@"
+    "sha256:23e75ce025da34f2cbb9e5f232fb5ee8db511e01d9ccc600771cf9e2e53cec3f"
 )
 
 

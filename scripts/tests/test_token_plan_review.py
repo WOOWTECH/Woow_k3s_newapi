@@ -368,6 +368,30 @@ class TestTokenPlanReview(unittest.TestCase):
         self.assertEqual(report["rows"][0]["decision"], "manual_review")
         self.assertIn("relay_quota_out_of_range", report["rows"][0]["gaps"])
 
+    def test_rc53_shares_the_rc44_text_ratio_basis_and_others_stay_unverified(self):
+        # PROD-ALIGN A2 (2026-12-26): the production relay moves to rc.53.
+        for version, decision in (
+            ("v1.0.0-rc.53", "candidate_accept_rounding"),
+            ("v1.0.0-rc.52", "manual_review"),
+            ("v1.0.0-rc.54", "manual_review"),
+            ("v1.0.0-rc.53 ", "manual_review"),
+        ):
+            with self.subTest(version=version):
+                self.settled_case(
+                    4, 3, prompt=21, output=2, cached=0,
+                    input_rate=116250, output_rate=387500, cache_rate=23250,
+                    relay_version=version,
+                )
+                code, report, stdout = self.run_cli()
+                row = report["rows"][0]
+                self.assertEqual((code, row["decision"]), (1, decision))
+                self.assertNotIn(version.strip(), stdout)
+                if decision == "manual_review":
+                    self.assertIn("relay_billing_basis_unverified", row["gaps"])
+                    self.assertIsNone(row["rounding"])
+                else:
+                    self.assertEqual(row["rounding"]["relay_expected_quota"], 3)
+
     def test_rounding_requires_consent_delivery_and_a_proven_cost_basis(self):
         case = self.evidence["cases"][2]
         case.update(delivery="delivered", consent="verified", supplier="debit_verified")
