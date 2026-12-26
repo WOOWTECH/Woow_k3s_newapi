@@ -2,6 +2,19 @@
 #   helm upgrade --install newapi ./chart -n new-api --create-namespace -f deploy/woow-k3s.yaml
 publicUrl: https://newapi.woowtech.io
 
+# New API rc.44 -> rc.53 (prod-align-1226 A). Same pin as staging
+# (deploy/woow-k3s-stg.yaml, PR #70; new-api-stg Helm rev 12 since
+# 2026-12-24 21:53 +08). Multi-arch index digest; cosign keyless-signed by
+# QuantumNous/new-api (scripts/verify-image.sh v1.0.0-rc.53).
+# Schema change is additive only (quota_data 2 columns, tokens 1 column,
+# 2 indexes); rollback = delete this block + helm upgrade (or helm rollback),
+# then flush Valkey auth:*/token:*/user:* (see RUNBOOK A-rc53).
+newapi:
+  image:
+    repository: docker.io/calciumion/new-api
+    tag: v1.0.0-rc.53
+    digest: sha256:23e75ce025da34f2cbb9e5f232fb5ee8db511e01d9ccc600771cf9e2e53cec3f
+
 networkPolicy:
   upstreams:
     # WoowTech's own LiteLLM in the PaaS (workspace 37, service 203).
