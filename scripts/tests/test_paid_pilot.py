@@ -79,7 +79,7 @@ class TestPaidPilot(common.Base):
 
     def test_internal_route_is_untouched(self):
         internal = na.wanted_channels(common.SPEC, common.PLAN, "stg", "alias", True)[-1]
-        self.fake.channels.append(dict(internal, id=3, status=1, key=common.UPSTREAM_KEY))
+        self.fake.channels.append(dict(internal, id=len(self.fake.channels) + 1, status=1, key=common.UPSTREAM_KEY))
         before = copy.deepcopy(self.fake.channels)
         report = self.plan()
         keyfile = self.private("approved-upstream", common.UPSTREAM_KEY + "\n")

@@ -45,7 +45,6 @@ Commands:
   apply-pricing [--plan PLAN] [--backup-dir DIR]
   apply-channels [--dry-run] [--update [--rekey]] [--group G] [--with-internal]
                  [--key-alias A --key-file F | --key-env VAR]
-                 [--free-key-alias A --free-key-file F | --free-key-env VAR]
   call [--raw] METHOD PATH [JSON] (production GET limited to four known read routes)
 
 Credentials are never printed or written anywhere; values that look like
@@ -506,8 +505,12 @@ DISPLAY_SETTINGS = (
     ("general_setting.custom_currency_exchange_rate", "custom_currency_exchange_rate", POINTS_PER_USD),
     ("general_setting.quota_display_type", "quota_display_type", "CUSTOM"),
 )
-FREE_PER_MINUTE = 10          # DECISIONS D11: free-trial requests per minute
-USABLE_GROUPS = {"default", "free"}
+# Per-user requests per minute for group default (PROD-ALIGN §4.1 #21, the
+# staging value). The free trial (D11, group free) was removed: PROD-ALIGN D,
+# production P7 2026-12-26.
+DEFAULT_PER_MINUTE = 60
+USABLE_GROUPS = {"default"}
+REMOVED_GROUP = "free"
 SPECIAL_USABLE_KEY = "group_ratio_setting.group_special_usable_group"
 
 
@@ -573,7 +576,7 @@ def _is(o, k, want):
 
 
 @invariant("usable-groups", ["UserUsableGroups"],
-           "UserUsableGroups has exactly the groups default and free (internal is not user-selectable)")
+           "UserUsableGroups has exactly the group default (internal is not user-selectable; free was removed)")
 def _(o):
     g = set(o_obj(o, "UserUsableGroups"))
     return None if g == USABLE_GROUPS else f"groups {sorted(g)}"
@@ -585,13 +588,13 @@ def _(o):
     return None if close(r.get("default"), MARKUP) else f"GroupRatio.default = {r.get('default')!r}"
 
 
-@invariant("free-ratio", ["GroupRatio"], "GroupRatio.free == 0 and no other group has ratio 0")
+@invariant("no-free-group", ["GroupRatio"], "GroupRatio has no group free and no group with ratio 0")
 def _(o):
     r = o_obj(o, "GroupRatio")
-    zero = sorted(g for g, v in r.items() if g != "free" and close(v, 0))
-    if not close(r.get("free"), 0):
-        return f"GroupRatio.free = {r.get('free')!r}"
-    return f"ratio 0 also on {zero}" if zero else None
+    if REMOVED_GROUP in r:
+        return f"GroupRatio.{REMOVED_GROUP} = {r[REMOVED_GROUP]!r} (the free trial was removed)"
+    zero = sorted(g for g, v in r.items() if close(v, 0))
+    return f"ratio 0 on {zero}" if zero else None
 
 
 @invariant("group-group-ratio", ["GroupGroupRatio"],
@@ -603,7 +606,7 @@ def _(o):
 
 @invariant("special-usable-groups", [SPECIAL_USABLE_KEY],
            f"{SPECIAL_USABLE_KEY} only removes groups ('-:' entries; an add would open a group to a "
-           "user group) and keeps the trial fallback free_blocked -> -:free (DESIGN §1.3.3)")
+           "user group); empty since the free_blocked trial fallback went with the free trial")
 def _(o):
     r = o_obj(o, SPECIAL_USABLE_KEY)
     if any(not isinstance(m, dict) for m in r.values()):
@@ -611,13 +614,12 @@ def _(o):
     adds = sorted(f"{g}: {s}" for g, m in r.items() for s in m if not s.startswith("-:"))
     if adds:
         return f"adds groups ({adds[:5]}); only '-:' removals are allowed"
-    if "-:free" not in (r.get("free_blocked") or {}):
-        return "free_blocked does not remove free (the LLM-10 fallback only changes a user's group)"
     return None
 
 
 @invariant("free-pre-consume", ["quota_setting.enable_free_model_pre_consume"],
-           "quota_setting.enable_free_model_pre_consume == false (trial works with 0 balance)")
+           "quota_setting.enable_free_model_pre_consume == false (unchanged since the trial; a model with "
+           "ratio 0 is therefore free for everyone, so paid groups serve only priced models)")
 def _(o):
     return _is(o, "quota_setting.enable_free_model_pre_consume", False)
 
@@ -629,7 +631,7 @@ def _(o):
 
 
 @invariant("rate-limit-on", ["ModelRequestRateLimitEnabled", "ModelRequestRateLimitDurationMinutes"],
-           "ModelRequestRateLimitEnabled == true with a 1-minute window (D11 free trial per minute)")
+           "ModelRequestRateLimitEnabled == true with a 1-minute window (per-user limit per minute)")
 def _(o):
     return _is(o, "ModelRequestRateLimitEnabled", True) or _is(o, "ModelRequestRateLimitDurationMinutes", 1)
 
@@ -640,20 +642,21 @@ def _(o):
     return _is(o, "ModelRequestRateLimitCount", 0)
 
 
-@invariant("rate-limit-group", ["ModelRequestRateLimitGroup", "ModelRequestRateLimitSuccessCount"],
-           f"ModelRequestRateLimitGroup overrides only free, free[0] == {FREE_PER_MINUTE} (D11) and "
-           "free[1] == ModelRequestRateLimitSuccessCount")
+@invariant("rate-limit-group", ["ModelRequestRateLimitGroup"],
+           f"ModelRequestRateLimitGroup is empty or overrides only default, with default == "
+           f"[{DEFAULT_PER_MINUTE}, {DEFAULT_PER_MINUTE}] (per user per minute, PROD-ALIGN §4.1 #21)")
 def _(o):
     g = o_obj(o, "ModelRequestRateLimitGroup")
-    if set(g) != {"free"}:
+    if set(g) - {"default"}:
         return f"overrides for {sorted(g)}"
-    free = g["free"]
-    if not (isinstance(free, list) and len(free) == 2 and all(_num(x) for x in free)):
-        return f"free = {short(free)}"
-    if not close(free[0], FREE_PER_MINUTE):
-        return f"free[0] = {encode(free[0])}, D11 is {FREE_PER_MINUTE} per minute (PaaS copy and terms say so)"
-    success = o_num(o, "ModelRequestRateLimitSuccessCount")
-    return None if close(free[1], success) else f"free[1] = {encode(free[1])}, SuccessCount = {encode(success)}"
+    if not g:
+        return None
+    d = g["default"]
+    if not (isinstance(d, list) and len(d) == 2 and all(_num(x) for x in d)):
+        return f"default = {short(d)}"
+    if not all(close(x, DEFAULT_PER_MINUTE) for x in d):
+        return f"default = {encode(d)}, want [{DEFAULT_PER_MINUTE}, {DEFAULT_PER_MINUTE}] (PROD-ALIGN §4.1 #21)"
+    return None
 
 
 @invariant("register-off", ["RegisterEnabled"], "RegisterEnabled == false (accounts come from the PaaS)")
@@ -876,19 +879,20 @@ def check_pricing_page(pricing, plan):
     name = "usable_group" + (f" (caller's own group {own[0]} ignored)" if own[:1] else "")
     out.append((name, None if set(usable) == USABLE_GROUPS else f"usable groups {sorted(usable)}"))
     ratio = pricing.get("group_ratio") or {}
-    out.append(("group_ratio", None if close(ratio.get("default"), MARKUP) and close(ratio.get("free"), 0)
-                else f"effective default = {ratio.get('default')!r}, free = {ratio.get('free')!r}"))
+    out.append(("group_ratio", None if close(ratio.get("default"), MARKUP) and REMOVED_GROUP not in ratio
+                else f"effective default = {ratio.get('default')!r}"
+                + (f", {REMOVED_GROUP} = {ratio[REMOVED_GROUP]!r}" if REMOVED_GROUP in ratio else "")))
     groups, items = {}, {}
     for item in pricing.get("data") or []:
         groups[item.get("model_name")] = set(item.get("enable_groups") or [])
         items[item.get("model_name")] = item
     # With enable_free_model_pre_consume false, rc.44 treats ModelRatio 0 (or
     # ModelPrice 0) as a free model in any group (relay/helper/price.go): it
-    # skips billing, the free group's rate limit and the PaaS daily meter.
+    # skips billing and the PaaS meter.
     unpriced = []
     for m, g in groups.items():
         it = items[m]
-        if not (g - {"free"}) or it.get("billing_mode") == "tiered_expr":
+        if not g or it.get("billing_mode") == "tiered_expr":
             continue
         price = it.get("model_price") if it.get("quota_type") == 1 else it.get("model_ratio")
         if not (_num(price) and price > 0):
@@ -896,16 +900,12 @@ def check_pricing_page(pricing, plan):
     unpriced.sort()
     out.append(("paid-models-priced", None if not unpriced else
                 f"{len(unpriced)} model(s) in a paid group have price 0 and are free for everyone, e.g. {unpriced[:5]}"))
+    free_models = sorted(m for m, g in groups.items() if REMOVED_GROUP in g)
+    out.append(("no-free-group-models", None if not free_models else
+                f"group {REMOVED_GROUP} still serves {_count_sample(free_models)} (the free trial was removed)"))
     if plan is None:
         return out
-    local, api = set(plan["local"]), set(plan["api"])
-    free_models = sorted(m for m, g in groups.items() if "free" in g and m not in local)
-    out.append(("free-group-models", None if not free_models else f"group free also serves {free_models[:5]}"))
-    paid_local = sorted(m for m in local if groups.get(m, set()) - {"free"})
-    out.append(("local-models-free-only", None if not paid_local else
-                f"{paid_local} served in {sorted(set().union(*(groups[m] for m in paid_local)) - {'free'})}"))
-    missing_local = sorted(m for m in local if "free" not in groups.get(m, set()))
-    out.append(("free-channel", None if not missing_local else f"group free does not serve {missing_local}"))
+    api = set(plan["api"])
     missing = sorted(m for m in api if "default" not in groups.get(m, set()))
     out.append(("paid-channel", None if not missing else
                 f"group default does not serve {len(missing)} plan model(s) (channel missing or disabled?), e.g. {missing[:3]}"))
@@ -1219,11 +1219,9 @@ def check_channel_spec(spec, plan):
             continue
         groups.setdefault(ch["group"], set()).update(models)
         out.append((ch["name"], None))
-    free = groups.get("free", set())
-    out.append(("free group = plan local models", None if free == set(plan["local"]) else f"free serves {sorted(free)}"))
-    paid = set().union(*(m for g, m in groups.items() if g != "free"))
-    leaked = sorted(set(plan["local"]) & paid)
-    out.append(("local models only in free", None if not leaked else f"{leaked} also in a paid group"))
+    free = sorted(ch["name"] for ch in spec["channels"] if REMOVED_GROUP in _norm_set(ch["group"]))
+    out.append(("no channel serves group free", None if not free else f"{free} (the free trial was removed)"))
+    paid = set().union(set(), *groups.values())
     # ModelRatio 0 is free for everyone with enable_free_model_pre_consume false
     # (relay/helper/price.go), in whatever group serves the model.
     zero = sorted(m for m in paid if not (_num(plan["ModelRatio"].get(m)) and plan["ModelRatio"][m] > 0))
@@ -1308,11 +1306,6 @@ def cmd_apply_channels(a):
         raise Fatal("channel spec does not match the plan: " + "; ".join(problems))
     if a.rekey and not a.update:
         raise Fatal("--rekey needs --update")
-    if a.key_file == "-" and a.free_key_file == "-":
-        raise Fatal("only one key can come from stdin")
-    free_key = bool(a.free_key_file or a.free_key_env)
-    if free_key and not a.free_key_alias:
-        raise Fatal("--free-key-file / --free-key-env need --free-key-alias (it goes into the remark)")
     selected = select_channels(spec, a.group, a.with_internal)
     c = client_from_args(a)
     target = require_target(c, a, writes=not a.dry_run)
@@ -1325,8 +1318,8 @@ def cmd_apply_channels(a):
 
     steps = []  # (kind, want, existing channel, diff, key slot)
     for ch in selected:
-        slot = "free" if ch["group"] == "free" and free_key else "main"
-        want = wanted_channel(spec, plan, ch, label, a.free_key_alias if slot == "free" else a.key_alias)
+        slot = "main"
+        want = wanted_channel(spec, plan, ch, label, a.key_alias)
         found = have.get(want["name"], [])
         if len(found) > 1:
             steps.append(("dup", want, None, None, slot))
@@ -1340,16 +1333,11 @@ def cmd_apply_channels(a):
     for kind, want, _, _, slot in steps:
         if not (kind == "create" or (a.rekey and kind in ("ok", "drift"))) or slot in keys:
             continue
-        if slot == "free":
-            if a.dry_run and not free_key:
-                continue
-            keys[slot] = read_upstream_key(a.free_key_file, a.free_key_env, "the free-channel key (--free-key-*)")
-        else:
-            if a.dry_run and not (a.key_file or a.key_env):
-                continue
-            if not a.key_alias:
-                raise Fatal("--key-alias is needed to create or rekey a channel (it goes into the remark)")
-            keys[slot] = read_upstream_key(a.key_file, a.key_env, "the LiteLLM key (--key-file / --key-env)")
+        if a.dry_run and not (a.key_file or a.key_env):
+            continue
+        if not a.key_alias:
+            raise Fatal("--key-alias is needed to create or rekey a channel (it goes into the remark)")
+        keys[slot] = read_upstream_key(a.key_file, a.key_env, "the LiteLLM key (--key-file / --key-env)")
 
     failed = 0
     order = [s for s in steps if s[0] == "create"] + [s for s in steps if s[0] != "create"]
@@ -1474,9 +1462,6 @@ def build_parser():
     p.add_argument("--key-alias", help="LiteLLM key alias of --key-file / --key-env (goes into the remark)")
     p.add_argument("--key-file", help="0600 file with the LiteLLM key, or - for stdin")
     p.add_argument("--key-env", help="environment variable holding the LiteLLM key")
-    p.add_argument("--free-key-alias", help="alias of the dedicated free-channel key (NA-08)")
-    p.add_argument("--free-key-file", help="0600 file with the key for the group free channel, or - for stdin")
-    p.add_argument("--free-key-env", help="environment variable holding the free-channel key")
     p.add_argument("--group", action="append", help="only the spec channels of this group (repeatable)")
     p.add_argument("--spec", default=DEFAULT_SPEC)
     p.add_argument("--plan", default=DEFAULT_PLAN)

@@ -55,6 +55,13 @@ class TestFreePilot(common.Base):
     def prod(self):
         self.fake.status["server_address"] = common.PROD
 
+    def configured_staging(self):
+        """A staging server where the trial is still configured. The repo
+        settings no longer declare it (the free trial was removed, PROD-ALIGN
+        D), so the fixture is explicit."""
+        self.pilot_options(configured=True)
+        self.fake.channels = [dict(fp.CHANNEL, id=1, key=common.UPSTREAM_KEY, status=1)]
+
     def plan(self, target="prod"):
         rc, out, err = self.run_tool("free-pilot", target=target)
         self.assertEqual(rc, 0, err)
@@ -328,6 +335,7 @@ class TestFreePilot(common.Base):
         self.assert_final_http_deadline("drip")
 
     def test_successful_worker_observed_after_deadline_is_rejected(self):
+        self.configured_staging()
         report = self.plan("stg")
         original_popen = subprocess.Popen
         workers = []
@@ -353,6 +361,7 @@ class TestFreePilot(common.Base):
         self.assertEqual(self.writes(), [])
 
     def test_worker_is_reaped_when_parent_communication_fails(self):
+        self.configured_staging()
         report = self.plan("stg")
         original_popen = subprocess.Popen
         workers = []
@@ -427,7 +436,17 @@ class TestFreePilot(common.Base):
         self.assertIn("unambiguous", err.lower())
         self.assertEqual(self.writes(), [])
 
-    def test_real_staging_fixture_noop_apply_retains_existing_limits(self):
+    def test_repo_settings_no_longer_carry_the_trial(self):
+        """deploy/settings.json has no group free any more (PROD-ALIGN D): on a
+        server set up from it, free-pilot plans to re-add the trial, which the
+        settings invariants now reject. The plan stays read-only."""
+        report = self.plan("stg")
+        keys = {s.get("key") for s in report["plan"]["steps"] if s.get("kind") == "option"}
+        self.assertTrue({"GroupRatio", "UserUsableGroups", "ModelRequestRateLimitGroup"} <= keys, keys)
+        self.assertEqual(self.writes(), [])
+
+    def test_configured_staging_noop_apply_retains_existing_limits(self):
+        self.configured_staging()
         before_options = copy.deepcopy(self.fake.options)
         before_channels = copy.deepcopy(self.fake.channels)
         report = self.plan("stg")
