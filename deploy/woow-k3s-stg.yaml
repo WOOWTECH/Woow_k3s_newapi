@@ -55,17 +55,22 @@ networkPolicy:
 proxy:
   enabled: true
   image:
-    # Match the already-running staging Helm release and Deployment (read-only
-    # checked 2026-10-21). Source commit 3947d2b0 adds call deadlines and
-    # circuit-probe recovery; exact image pair passed the 2026-10-19 NA-03
-    # staging contract gate in tests/contract/reports/. Previous pins:
+    # PROD-ALIGN D7 (PR-2): source commit 27363b67 removes the free-trial path
+    # (group=free is refused with 403 denied/free_group_removed; relay mode is
+    # the same as 30406bda). PROXY_FREE_MODELS stays set on purpose: this image
+    # only logs config_warning code=free_models_ignored for it, while the old
+    # 3947d2b0 exits 78 on an empty value. proxy.freeModels is removed later
+    # (PR-5), after every proxy runs this image. The stg gate report for this
+    # pair must be committed with this change (tests/contract/gate_check.py).
+    # Previous pins:
+    # 3947d2b08d0813a2fae9f120e8fa67990f86c4cb@sha256:0fdf5e12da8c8fec9d4b1650d2a134d6dc58d1ba86b82d54ea62b8b6fb8ce3bd (call deadlines, circuit-probe recovery; NA-03 2026-10-19)
     # 9d646e946d56477fcf1ddecb1ca4ce5ba1ce03c9@sha256:d3ab64d43692bb557cadf86c7b340ca2d25cb4e51981c18da298f3aa5839af65 (#1822)
     # 8fa836218e85cda520abacf0ab9e29744761c187@sha256:2e6193f3a4a2b2a3e4a0f60601f77d96fcff73b953336488ce18a3e3f7d49496 (#1792)
     # 59b03479ef833b1b62260692431a03782bb7b47c@sha256:52da4e80eaf4b0cf38ba1b24fb684d37ab627c7d424f9e56fe15dd58a4a856fd (LLM-01a)
     # Change it here, in git — never with helm --set, or the next
     # `helm upgrade -f deploy/woow-k3s-stg.yaml` rolls back to a different image.
-    tag: 3947d2b08d0813a2fae9f120e8fa67990f86c4cb
-    digest: sha256:0fdf5e12da8c8fec9d4b1650d2a134d6dc58d1ba86b82d54ea62b8b6fb8ce3bd
+    tag: 27363b6764984d8340dd0eea3799b9ecb3f403aa
+    digest: sha256:de4521794d7ac403d0c32b60bc40726b431718df2894dccee6fadc9bf6960f1c
   # dockerconfigjson for jcr-prod (read), created in new-api-stg at deploy time.
   imagePullSecrets:
     - name: newapi-proxy-registry
