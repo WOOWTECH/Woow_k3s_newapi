@@ -369,12 +369,21 @@ def check_settings_guard():
     declared = st.NA.load_layers(list(st.SETTINGS_FILES))
     live = {k: st.NA.encode(v) for k, v in declared.items()}
     quiet = {"notify": lambda m: None}
+    # Exercise the guard on whatever deploy/settings*.json declare today, so the
+    # check holds before and after a settings PR (the free-trial keys it used to
+    # flip are gone with PR-0; GroupRatio.default moves with B9).
+    scalar = next(k for k in ("RegisterEnabled", "ModelRequestRateLimitEnabled")
+                  if isinstance(declared.get(k), bool))
+    flip_to = not declared[scalar]
+    assert isinstance(declared.get("GroupRatio"), dict) and "default" in declared["GroupRatio"], \
+        "deploy/settings.json must declare GroupRatio.default"
+    member_from = declared["GroupRatio"]["default"]
+    member_to = member_from + 0.5
     # Missing / production targets and a mismatched server identity all refuse before writes.
     for target in (None, "prod", "unknown"):
         c = _FakeOptionClient(live)
         try:
-            with st.SettingsAdmin(c, target=target, **quiet).temporary(
-                    "quota_setting.enable_free_model_pre_consume", True):
+            with st.SettingsAdmin(c, target=target, **quiet).temporary(scalar, flip_to):
                 pass
         except st.SettingsRefused:
             pass
@@ -390,8 +399,7 @@ def check_settings_guard():
                              ("http://127.0.0.1:3000", [(200, True, [])])):
         c = _FakeOptionClient(live, base=base, statuses=addresses)
         try:
-            with st.SettingsAdmin(c, target="stg", **quiet).temporary(
-                    "quota_setting.enable_free_model_pre_consume", True):
+            with st.SettingsAdmin(c, target="stg", **quiet).temporary(scalar, flip_to):
                 pass
         except st.SettingsRefused:
             pass
@@ -402,7 +410,7 @@ def check_settings_guard():
     c = _FakeOptionClient(live, ok=False)
     sa = st.SettingsAdmin(c, target="stg", **quiet)
     try:
-        with sa.temporary("quota_setting.enable_free_model_pre_consume", True):
+        with sa.temporary(scalar, flip_to):
             pass
     except st.SettingsRefused:
         pass
@@ -410,10 +418,10 @@ def check_settings_guard():
         raise AssertionError("flipped although GET /api/option/ failed")
     assert not c.puts, "a PUT went out after a failed GET"
     # drifted -> refuse
-    drift = dict(live, GroupRatio=json.dumps({"default": 1.3, "free": 0}))
+    drift = dict(live, GroupRatio=json.dumps(dict(declared["GroupRatio"], default=member_from + 7)))
     c = _FakeOptionClient(drift)
     try:
-        with st.SettingsAdmin(c, target="stg", **quiet).temporary_json_member("GroupRatio", "free", 1):
+        with st.SettingsAdmin(c, target="stg", **quiet).temporary_json_member("GroupRatio", "default", member_to):
             pass
     except st.SettingsRefused:
         pass
@@ -423,10 +431,11 @@ def check_settings_guard():
     # clean -> flip, then the declared value comes back (never {})
     c = _FakeOptionClient(live)
     sa = st.SettingsAdmin(c, target="stg", **quiet)
-    with sa.temporary_json_member("GroupRatio", "free", 1):
-        assert json.loads(c.live["GroupRatio"])["free"] == 1
-        assert json.loads(c.live["GroupRatio"])["default"] == declared["GroupRatio"]["default"], \
-            "the member flip dropped the other groups"
+    with sa.temporary_json_member("GroupRatio", "default", member_to):
+        flipped = json.loads(c.live["GroupRatio"])
+        assert flipped["default"] == member_to
+        assert {k: v for k, v in flipped.items() if k != "default"} == \
+            {k: v for k, v in declared["GroupRatio"].items() if k != "default"}, "the member flip dropped the other groups"
     assert st.NA.same(declared["GroupRatio"], c.live["GroupRatio"]), "not restored to the declared value"
     assert sa.flipped == ["GroupRatio"]
     assert len(c.puts) == 2 and c.status_calls == 5, "status must be checked before option read and both PUTs"
@@ -438,17 +447,16 @@ def check_settings_guard():
         c = _FakeOptionClient(live, fail_after_write=True)
         sa = st.SettingsAdmin(c, target="stg", note_dir=note_dir, **quiet)
         try:
-            with sa.temporary("quota_setting.enable_free_model_pre_consume", True):
+            with sa.temporary(scalar, flip_to):
                 pass
         except RuntimeError as e:
             assert "simulated response loss" in str(e), f"original PUT error was not propagated: {e}"
         else:
             raise AssertionError("a failed initial PUT did not propagate its original error")
         assert len(c.puts) == 2, "the ambiguous initial PUT was not followed by a restore attempt"
-        assert st.NA.same(declared["quota_setting.enable_free_model_pre_consume"],
-                          c.live["quota_setting.enable_free_model_pre_consume"]), \
+        assert st.NA.same(declared[scalar], c.live[scalar]), \
             "the restore after an ambiguous PUT did not return the declared value"
-        assert sa.flipped == ["quota_setting.enable_free_model_pre_consume"]
+        assert sa.flipped == [scalar]
         assert not os.listdir(note_dir), "restore note remained after the guarded restore succeeded"
 
     with tempfile.TemporaryDirectory() as note_dir:
@@ -457,7 +465,7 @@ def check_settings_guard():
                                                "https://newapi.woowtech.io"])
         sa = st.SettingsAdmin(c, target="stg", note_dir=note_dir, **quiet)
         try:
-            with sa.temporary("quota_setting.enable_free_model_pre_consume", True):
+            with sa.temporary(scalar, flip_to):
                 pass
         except st.SettingsRefused:
             pass
@@ -473,7 +481,7 @@ def check_settings_guard():
                                                "https://newapi.woowtech.io"])
         sa = st.SettingsAdmin(c, target="stg", note_dir=note_dir, **quiet)
         try:
-            with sa.temporary("quota_setting.enable_free_model_pre_consume", True):
+            with sa.temporary(scalar, flip_to):
                 pass
         except AssertionError as e:
             assert "RESTORE FAILED" in str(e), f"unexpected restore failure: {e}"
