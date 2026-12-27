@@ -111,6 +111,12 @@ def _paid_limits(declared):
             int(declared.get("ModelRequestRateLimitSuccessCount") or 0), False)
 
 
+def _paid_wallet(calls):
+    """A wallet (quota) big enough for ``calls`` paid relays with max_tokens=1
+    (~2.2 calls per point, 20 points at least)."""
+    return max(20, math.ceil(calls * 60 / 136) + 5) * POINT
+
+
 def _live_matches_declared(settings_reader, keys):
     from .settings import NA
 
@@ -306,7 +312,7 @@ def test_f07_paid_cap_is_the_declared_one(cfg, admin, relay_base, fc, settings_r
     assert caps, "the declared settings put no per-minute cap on group default"
     cap = min(caps)
     calls = cap + 16
-    fc.set_wallet(admin, max(20, math.ceil(calls * 60 / 136) + 5) * POINT)  # ~2.2 calls per point
+    fc.set_wallet(admin, _paid_wallet(calls))
     time.sleep(61)  # the per-user window must be empty
     t0 = time.time()
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
@@ -455,13 +461,18 @@ def test_f10_overdraft_measurement(cfg, lab, relay_base, slow, disruptive, contr
 # --------------------------------------------------------------------------- #
 @pytest.mark.disruptive
 @pytest.mark.contract_id("F11")
-def test_f11_valkey_restart(cfg, kube, relay_base, fc, settings_reader, disruptive, contract_metric, fixture_sink):
+def test_f11_valkey_restart(cfg, admin, kube, relay_base, fc, settings_reader, disruptive, contract_metric,
+                            fixture_sink):
     """new-api loads the token-bucket script once per process and then only
     EVALSHAs it; the chart makes Valkey load the same script on every start
     (templates/valkey.yaml). Without that, every request of a group with a
     total cap 500s ``rate_limit_check_failed`` after a Valkey restart until
     new-api restarts. Since the free trial is gone the paid group is the one
-    with a cap (deploy/settings.json ModelRequestRateLimitGroup)."""
+    with a cap (deploy/settings.json ModelRequestRateLimitGroup).
+
+    Runs on its own (``-m disruptive``, README §2): the F consumer is then a new
+    user with an empty wallet, so F11 tops it up itself instead of relying on
+    F05/F07/F08 having run first."""
     if kube is None:
         pytest.skip("needs NEWAPI_CONTRACT_KUBECTL")
     if not cfg.have_paid_model:
@@ -472,6 +483,8 @@ def test_f11_valkey_restart(cfg, kube, relay_base, fc, settings_reader, disrupti
     def paid():
         return relay.chat(relay_base, fc.paid_key, cfg.paid_model, max_tokens=1, timeout=20)
 
+    # 1 before + one probe per ~1.5 s for the whole rollout window + 3 after
+    fc.set_wallet(admin, _paid_wallet(1 + math.ceil((240 + 8) / 1.5) + 3))
     fc.wait_full()
     assert paid().ok, "paid relay before the restart"
     seen, stop, captured = [], threading.Event(), []
@@ -512,13 +525,18 @@ def test_f11_valkey_restart(cfg, kube, relay_base, fc, settings_reader, disrupti
 #  F12 Redis keys: no free bucket; the paid request uses the declared one      #
 # --------------------------------------------------------------------------- #
 @pytest.mark.contract_id("F12")
-def test_f12_redis_key_format(cfg, kube, relay_base, fc, settings_reader):
+def test_f12_redis_key_format(cfg, admin, kube, relay_base, fc, settings_reader):
+    """One paid request, then the Valkey key types. Self-contained: it tops up
+    the F consumer (empty when F12 runs alone) and waits out the per-user
+    window (F07 just before it fills the bucket; a 429 here writes no key)."""
     if kube is None:
         pytest.skip("needs NEWAPI_CONTRACT_KUBECTL (valkey-cli)")
     if not cfg.have_paid_model:
         pytest.skip("NEWAPI_CONTRACT_PAID_MODEL unset")
     declared = _live_matches_declared(settings_reader, RATE_LIMIT_OPTIONS)
     total, success, own = _paid_limits(declared)
+    fc.set_wallet(admin, _paid_wallet(1))
+    fc.wait_full()
     r = relay.chat(relay_base, fc.paid_key, cfg.paid_model, max_tokens=1)
     fc.touched()
     assert r.ok, f"paid relay: {r.error_summary()}"
