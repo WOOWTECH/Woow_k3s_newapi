@@ -315,12 +315,22 @@ class TestUser:
             raise ProvisionError(f"batch reveal failed (HTTP {r.status}, {r.code or r.message_key})")
         return {int(k): v for k, v in keys.items()}
 
-    def make_trial_key(self, up_token, models, name_tag="fr"):
-        """A free-group trial key (fuse: remain_quota 1, Qwen only); returns its id."""
+    def make_legacy_free_key(self, up_token, name_tag="fr"):
+        """A ``group: free`` key made **directly at new-api** (never through the
+        proxy, which refuses it since the free-trial removal); returns its id.
+
+        It stands for the leftover an older PaaS release may still hold: new-api
+        stores it (AddToken does not check the group on rc.44 or rc.53), but
+        relaying with it must be refused (F08) and the PaaS must still be able to
+        disable it through the proxy (F06). Finite quota (remain_quota 1) and no
+        model limits, so a refusal can only come from the group check.
+        """
         name = f"wct_{self.id}_{name_tag}{secrets.randbelow(10000):04d}"
-        tid, _, _ = self.create_relay_token(
-            up_token, name, group="free", model_limits_enabled=True, model_limits=",".join(models),
+        tid, _, item = self.create_relay_token(
+            up_token, name, group="free", model_limits_enabled=False, model_limits="",
             unlimited_quota=False, remain_quota=1, expired_time=-1)
+        if item.get("group") != "free":
+            raise ProvisionError(f"new-api stored the legacy free key in group {item.get('group')!r}, not free")
         return tid
 
     def make_paid_key(self, up_token, name_tag="pd"):

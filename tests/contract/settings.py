@@ -1,8 +1,11 @@
 """Flip one new-api option for a control test and put the *declared* value back.
 
-Only F02 (enable_free_model_pre_consume), F05 (the ``default:[600,600]``
-counter-example) and F09 (GroupRatio.free) touch options, on new-api-stg,
-which also backs the owner's live aimodels demo. So a flip fails closed:
+Since the AI free trial was removed (PROD-ALIGN D7 PR-1) no test flips an
+option: F02 (enable_free_model_pre_consume), the F05 ``default:[600,600]``
+counter-example and F09 (GroupRatio.free) went with it, and F01/F07/F11/F12
+only call :meth:`SettingsAdmin.live` (read-only). The flip stays for a future
+control test on new-api-stg, which also backs the owner's live aimodels demo,
+so a flip still fails closed:
 
 * It refuses to flip (raises before any PUT) unless ``GET /api/option/``
   succeeded **and** the live value equals the value declared in

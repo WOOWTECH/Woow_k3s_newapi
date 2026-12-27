@@ -30,27 +30,31 @@ target and transport
 credentials (0600 files; env for the proxy keys)
   NEWAPI_CONTRACT_ADMIN_PAT_FILE    root PAT made for the run: user:read,
                                     user:write, log:read (never the proxy's AP/OP)
-  NEWAPI_CONTRACT_SETTINGS_PAT_FILE root PAT with option:read+option:write, used
-                                    only by the settings flips and verify-settings
+  NEWAPI_CONTRACT_SETTINGS_PAT_FILE root PAT with option:read+option:write: the
+                                    read-only option checks (F01/F07/F11/F12),
+                                    settings flips and verify-settings
   NEWAPI_CONTRACT_ADMIN_CREDS_FILE  stg root ``url=/username=/password=`` (stg root
                                     has no 2FA): the admin step-up proofs (hard
                                     delete of test users, C03 admin contexts, C27)
   WOOW_NEWAPI_PROXY_AUTH_CRON / _WEB  signing key lists ``kid:secret[,...]``
 
 models and opt-ins
-  NEWAPI_CONTRACT_FREE_MODEL    default qwen3-4b-cluster1
-  NEWAPI_CONTRACT_PAID_MODEL    the cheapest priced model (F05/F06/F07/F08)
+  NEWAPI_CONTRACT_FREE_MODEL    the retired free-trial model F05/F08/F09 expect to be
+                                gone, default qwen3-4b-cluster1
+  NEWAPI_CONTRACT_PAID_MODEL    the cheapest priced model (F07/F08/F11/F12)
   NEWAPI_CONTRACT_SKIP_SLOW=1   skip the long waits (quick look; never a gate run)
-  NEWAPI_CONTRACT_DISRUPTIVE=1  run what touches the shared stg: setting flips
-                                (F02/F05/F09), Valkey restart (F11), proxy kill
-                                (X09). Announced window only (OPERATIONS).
+  NEWAPI_CONTRACT_DISRUPTIVE=1  run what touches the shared stg: Valkey restart
+                                (F11), proxy kill (X09), F10's real spend.
+                                Announced window only (OPERATIONS).
   NEWAPI_CONTRACT_CT_EXHAUST=1  C23's 429 run; alone: ``pytest -m ct_exhaust``
   NEWAPI_CONTRACT_UPSTREAM_DOWN=1  X06 connect run while newapi-master is scaled
                                 to 0; alone: ``pytest -m upstream_down``
   NEWAPI_CONTRACT_F10_CONFIRM=1 + NEWAPI_CONTRACT_F10_MODEL (the model with the
                                 highest output price) [+ _F10_MAX_USD (0.50),
                                 _F10_MAX_TOKENS (512), _F10_CONCURRENCY (200)]
-  NEWAPI_CONTRACT_EXPECT_PERGROUP=1  after an upgrade with 45fbb149f (F12)
+  NEWAPI_CONTRACT_EXPECT_PERGROUP=1  no longer read: F12 derives the bucket from
+                                deploy/settings*.json (rc.53 counts a group with its
+                                own ModelRequestRateLimitGroup entry separately)
   NEWAPI_CONTRACT_GATE=1        strict: exit non-zero when an id is skip,
                                 partial or missing (alias _REQUIRE_ALL=1)
   NEWAPI_CONTRACT_REPORT        write the JSON report there

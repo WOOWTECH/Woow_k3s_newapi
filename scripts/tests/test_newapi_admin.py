@@ -33,7 +33,7 @@ PLAN = na.load_json(os.path.join(REPO, "deploy", "pricing", "pricing-plan.json")
 SPEC = na.load_json(os.path.join(REPO, "deploy", "pricing", "channels.json"))
 PAT = "nap_" + "T" * 43
 UPSTREAM_KEY = "sk-" + "U" * 22
-FREE_KEY = "sk-" + "F" * 22
+SECOND_KEY = "sk-" + "F" * 22  # a second LiteLLM key (rekey tests)
 JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"
 SID = "6f1c2d3e-sid"
 STG = na.TARGET_URLS["stg"]
@@ -258,7 +258,7 @@ class Base(unittest.TestCase):
         for text in self.outputs:  # nothing secret ever reaches the terminal
             self.assertNotIn(PAT, text)
             self.assertNotIn(UPSTREAM_KEY, text)
-            self.assertNotIn(FREE_KEY, text)
+            self.assertNotIn(SECOND_KEY, text)
             self.assertNotIn(JWT, text)
             self.assertNotIn("pw\n", text)
 
@@ -591,9 +591,43 @@ class TestVerify(Base):
         self.assertFails("ModelRequestRateLimitCount")
 
     def test_markup(self):
-        self.fake.options["GroupRatio"] = '{"default":1.2,"internal":1,"free":0}'
-        fails = self.assertFails("GroupRatio")
-        self.assertTrue(any("markup" in f for f in fails))
+        for value in ('{"default":1.2,"internal":1}', '{"default":1.3,"internal":1}'):  # 1.3 = the old D5 markup
+            self.fake.options["GroupRatio"] = value
+            fails = self.assertFails("GroupRatio")
+            self.assertTrue(any("markup" in f for f in fails), (value, fails))
+
+    def test_member_short_name_ratios(self):
+        """The four member-six short names are priced like staging (B9); a live
+        ratio that differs, or a missing one (before B3), is a pricing failure."""
+        self.assertEqual(sorted(PLAN["member"]), ["deepseek-flash", "deepseek-pro", "opus", "sonnet"])
+        want = {"opus": (2.48, 5, 0.05), "sonnet": (1.24, 5, 0.05),
+                "deepseek-pro": (0.8184, 3, 1), "deepseek-flash": (0.186, 4, 1)}
+        for m, (r, c, cr) in want.items():
+            self.assertEqual((PLAN["ModelRatio"][m], PLAN["CompletionRatio"][m], PLAN["CacheRatio"][m]), (r, c, cr), m)
+        ratios = json.loads(self.fake.options["ModelRatio"])
+        del ratios["opus"]
+        self.fake.options["ModelRatio"] = json.dumps(ratios)
+        fails = self.assertFails("pricing ModelRatio")
+        self.assertTrue(any("opus" in f for f in fails), fails)
+
+    def test_free_group_comes_back(self):
+        """The free trial was removed (PROD-ALIGN D): any trace of group free fails."""
+        self.fake.options["GroupRatio"] = '{"default":1,"internal":1,"free":0}'
+        fails = self.assertFails("no-free-group")
+        self.assertTrue(any("free trial was removed" in f for f in fails))
+        # selectable again: the effective ratio in /api/pricing shows it too
+        self.fake.options["UserUsableGroups"] = '{"default":"預設","free":"免費試用"}'
+        fails = self.assertFails("group_ratio")
+        self.assertTrue(any("pricing-page group_ratio" in f and "free = 0" in f for f in fails), fails)
+
+    def test_free_selectable_again(self):
+        self.fake.options["UserUsableGroups"] = '{"default":"預設","free":"免費試用"}'
+        self.assertFails("usable-groups")
+
+    def test_zero_ratio_group(self):
+        self.fake.options["GroupRatio"] = '{"default":1,"internal":0}'
+        fails = self.assertFails("no-free-group")
+        self.assertTrue(any("ratio 0 on ['internal']" in f for f in fails), fails)
 
     def test_checkin(self):
         self.fake.options["checkin_setting.enabled"] = "true"
@@ -619,33 +653,42 @@ class TestVerify(Base):
         self.assertFails("group-group-ratio")
 
     def test_live_group_ratio_reset_through_stale_key(self):
-        """GroupRatio still reads 1.3 while the in-memory map was replaced:
-        only the effective ratio in /api/pricing shows it."""
-        self.fake.live_group_ratio = {"default": 1, "svip": 1, "vip": 1}  # PUT group_ratio_setting.group_ratio
+        """GroupRatio still reads the declared value while the in-memory map was
+        replaced: only the effective ratio in /api/pricing shows it. (The rc.44
+        built-in export {"default":1,"svip":1,"vip":1} now has the declared
+        default 1, so a replacing PUT with another default is simulated.)"""
+        self.fake.live_group_ratio = {"default": 1.3, "svip": 1, "vip": 1}  # PUT group_ratio_setting.group_ratio
         fails = self.assertFails("group_ratio")
         self.assertFalse(any("invariant" in f for f in fails), fails)  # every option still looks right
-        self.assertTrue(any("effective default = 1" in f for f in fails))
+        self.assertTrue(any("effective default = 1.3" in f for f in fails))
 
     def test_special_usable_groups_only_remove(self):
-        for value, needle in (('{"free_blocked":{"-:free":""},"default":{"+:internal":"x"}}', "adds groups"),
-                              ('{"free_blocked":{"-:free":""},"default":{"internal":"x"}}', "adds groups"),
-                              ("{}", "free_blocked does not remove free")):
+        for value, needle in (('{"default":{"+:internal":"x"}}', "adds groups"),
+                              ('{"default":{"internal":"x"}}', "adds groups"),
+                              ('{"x":"-:free"}', "entries must be objects")):
             self.fake.options["group_ratio_setting.group_special_usable_group"] = value
             fails = self.assertFails("special-usable-groups")
             self.assertTrue(any(needle in f for f in fails), (value, fails))
+        # removals alone (or nothing at all) are allowed
+        for value in ('{}', '{"free_blocked":{"-:free":""}}'):
+            self.fake.options["group_ratio_setting.group_special_usable_group"] = value
+            rc, out, _ = self.verify()
+            self.assertNotIn("FAIL invariant", out, value)
 
-    def test_extra_rate_limit_group(self):
-        self.fake.options["ModelRequestRateLimitGroup"] = '{"free":[10,120],"default":[300,120]}'
-        self.assertFails("rate-limit-group")
+    def test_free_rate_limit_group_fails(self):
+        for value in ('{"free":[10,120]}', '{"free":[10,10],"default":[60,60]}'):
+            self.fake.options["ModelRequestRateLimitGroup"] = value
+            fails = self.assertFails("rate-limit-group")
+            self.assertTrue(any("overrides for" in f for f in fails), (value, fails))
 
-    def test_free_per_minute_is_d11(self):
-        self.fake.options["ModelRequestRateLimitGroup"] = '{"free":[20,120]}'
-        fails = self.assertFails("rate-limit-group")
-        self.assertTrue(any("D11" in f for f in fails))
-
-    def test_free_success_must_match_global(self):
-        self.fake.options["ModelRequestRateLimitSuccessCount"] = "100"
-        self.assertFails("rate-limit-group")
+    def test_default_per_minute_is_60(self):
+        self.fake.options["ModelRequestRateLimitGroup"] = '{"default":[60,60]}'
+        rc, out, _ = self.verify("--no-plan", SETTINGS_STG)  # the files still declare {}; invariants only
+        self.assertNotIn("rate-limit-group", out)
+        for value in ('{"default":[300,120]}', '{"default":[60,120]}', '{"default":60}'):
+            self.fake.options["ModelRequestRateLimitGroup"] = value
+            fails = self.assertFails("rate-limit-group")
+            self.assertTrue(any("default = " in f for f in fails), (value, fails))
 
     def test_payments_live_only(self):
         self.fake.options["payment_setting.compliance_confirmed"] = "true"
@@ -657,13 +700,11 @@ class TestVerify(Base):
         self.assertEqual(rc, 1)
         self.assertIn("NoSuchOption: not returned", out)
 
-    def test_paid_model_in_free_group(self):
-        self.fake.channels[1]["models"] += ",openai/gpt-6-sol"
-        self.assertFails("free-group-models")
-
-    def test_qwen_in_paid_group(self):
-        self.fake.channels[0]["models"] += ",qwen3-4b-aicoder"
-        self.assertFails("local-models-free-only")
+    def test_channel_serving_group_free(self):
+        self.fake.channels.append(dict(self.fake.channels[0], id=99, name="leftover free", group="free",
+                                       models="qwen3-4b-aicoder"))
+        self.fake.options["UserUsableGroups"] = '{"default":"預設","free":"免費試用"}'  # pricing lists usable groups only
+        self.assertFails("no-free-group-models")
 
     def test_zero_ratio_model_in_paid_group(self):
         """rc.44 bills ModelRatio 0 as free in any group (NA-02 review #13)."""
@@ -742,32 +783,39 @@ class TestOffline(Base):
         return self.private("settings.json", json.dumps(s))
 
     def test_markup_change_fails(self):
-        rc, out, _ = self.offline(self.mutated(GroupRatio={"default": 1.2, "internal": 1, "free": 0}))
+        rc, out, _ = self.offline(self.mutated(GroupRatio={"default": 1.2, "internal": 1}))
         self.assertEqual(rc, 1)
         self.assertIn("markup", out)
 
-    def test_upgrade_values_fail_on_rc44(self):
+    def test_free_group_declared_again_fails(self):
+        for changes, needle in (({"GroupRatio": {"default": 1, "internal": 1, "free": 0}}, "no-free-group"),
+                                ({"UserUsableGroups": {"default": "預設", "free": "免費試用"}}, "usable-groups"),
+                                ({"ModelRequestRateLimitGroup": {"free": [10, 120]}}, "rate-limit-group")):
+            rc, out, _ = self.offline(self.mutated(**changes))
+            self.assertEqual(rc, 1, changes)
+            self.assertIn(needle, out)
+
+    def test_old_upgrade_values_fail(self):
         rc, out, _ = self.offline(self.mutated(ModelRequestRateLimitGroup={"default": [300, 120], "free": [10, 10]}))
         self.assertEqual(rc, 1)
         self.assertIn("rate-limit-group", out)
 
-    def test_free_per_minute_change_fails(self):
-        rc, out, _ = self.offline(self.mutated(ModelRequestRateLimitGroup={"free": [20, 120]}))
-        self.assertEqual(rc, 1)
-        self.assertIn("D11", out)
+    def test_default_60_per_minute_allowed(self):
+        rc, out, _ = self.offline(self.mutated(ModelRequestRateLimitGroup={"default": [60, 60]}))
+        self.assertEqual(rc, 0, out)
 
-    def test_special_usable_group_emptied_fails(self):
-        rc, out, _ = self.offline(self.mutated(**{na.SPECIAL_USABLE_KEY: {}}))
+    def test_special_usable_group_add_fails(self):
+        rc, out, _ = self.offline(self.mutated(**{na.SPECIAL_USABLE_KEY: {"default": {"+:internal": "x"}}}))
         self.assertEqual(rc, 1)
         self.assertIn("special-usable-groups", out)
 
-    def test_qwen_in_paid_channel_spec_fails(self):
+    def test_free_channel_in_spec_fails(self):
         spec = copy.deepcopy(SPEC)
-        spec["channels"][1]["group"] = "default,free"
+        spec["channels"][0]["group"] = "default,free"
         p = self.private("channels.json", json.dumps(spec))
         rc, out, _ = self.offline("--spec", p, SETTINGS)
         self.assertEqual(rc, 1)
-        self.assertIn("local models only in free", out)
+        self.assertIn("no channel serves group free", out)
 
     def test_zero_ratio_model_in_paid_plan_fails(self):
         plan = copy.deepcopy(PLAN)
@@ -781,7 +829,9 @@ class TestOffline(Base):
     def test_plan_sells_no_zero_cost_model(self):
         self.assertTrue(PLAN["unpriced"])
         self.assertFalse(set(PLAN["unpriced"]) & set(PLAN["api"]))
-        self.assertTrue(all(PLAN["ModelRatio"][m] > 0 for m in PLAN["api"] + PLAN["local"]))
+        self.assertTrue(all(PLAN["ModelRatio"][m] > 0 for m in PLAN["api"]))
+        self.assertNotIn("local", PLAN)  # the free-trial Qwen models left the plan with the trial
+        self.assertFalse({"qwen3-4b-aicoder", "qwen3-4b-cluster1"} & set(PLAN["ModelRatio"]))
 
     def test_chart_version_bump_without_invariants_fails(self):
         with open(CHART_VALUES) as f:
@@ -801,10 +851,13 @@ class TestApply(Base):
         puts = {r[3]["key"]: r[3]["value"] for r in self.calls("PUT", "/api/option/")}
         self.assertEqual(len(puts), len(self.calls("PUT", "/api/option/")))  # each key once
         self.assertEqual(puts["ServerAddress"], STG)  # later layer wins
-        self.assertEqual(puts["GroupRatio"], '{"default": 1.3, "internal": 1, "free": 0}')
-        self.assertEqual(puts[na.SPECIAL_USABLE_KEY], '{"free_blocked": {"-:free": ""}}')
+        self.assertEqual(puts["GroupRatio"], '{"default": 1, "internal": 1}')
+        self.assertEqual(puts["RetryTimes"], 0)
+        self.assertEqual(puts["quota_setting.pre_consume_multiplier"], 1.6)
+        self.assertEqual(puts["UserUsableGroups"], '{"default": "預設"}')
+        self.assertEqual(puts[na.SPECIAL_USABLE_KEY], '{}')
         self.assertIs(puts["RegisterEnabled"], False)
-        self.assertEqual(self.fake.options["ModelRequestRateLimitGroup"], '{"free": [10, 120]}')
+        self.assertEqual(self.fake.options["ModelRequestRateLimitGroup"], '{"default": [60, 60]}')
         self.assertEqual(self.verify()[0], 0)
 
     def test_apply_settings_snapshot_first_and_reports_failures(self):
@@ -814,7 +867,7 @@ class TestApply(Base):
         self.assertEqual(rc, 1)
         self.assertIn("FAIL payment_setting.compliance_confirmed", out)
         self.assertEqual(self.fake.options["RetryTimes"], "3")
-        self.assertEqual(na.load_json(snap)["RetryTimes"], "2")
+        self.assertEqual(na.load_json(snap)["RetryTimes"], "0")  # the declared value before the bad write
 
     def test_apply_pricing_merges_and_backs_up(self):
         ratios = {"some/other-model": 5, "openai/gpt-6-sol": 99}
@@ -1191,7 +1244,7 @@ class TestChannels(Base):
         super().setUp()
         self.fake.channels = []
         self.key_file = self.private("litellm-key", UPSTREAM_KEY + "\n")
-        self.free_key_file = self.private("litellm-free-key", FREE_KEY + "\n")
+        self.second_key_file = self.private("litellm-second-key", SECOND_KEY + "\n")
 
     def apply(self, *extra, target="stg"):
         return self.run_tool("apply-channels", "--key-alias", "newapi-stg-litellm", *extra, target=target)
@@ -1199,28 +1252,25 @@ class TestChannels(Base):
     def test_fresh_install_matches_na01(self):
         rc, out, _ = self.apply("--key-file", self.key_file)
         self.assertEqual(rc, 0, out)
-        paid, free = sorted(self.fake.channels, key=lambda c: c["group"])
+        (paid,) = self.fake.channels  # no free channel any more (PROD-ALIGN D)
         self.assertEqual((paid["name"], paid["group"], paid["type"]), ("LiteLLM svc203 · API（可販售）", "default", 62))
         self.assertEqual(na._norm_set(paid["models"]), sorted(PLAN["api"]))
         self.assertNotIn("param_override", [k for k, v in paid.items() if v])
-        self.assertEqual((free["group"], free["param_override"], free["test_model"]),
-                         ("free", '{"max_tokens": 2048}', "qwen3-4b-aicoder"))
-        self.assertEqual(na._norm_set(free["models"]), sorted(PLAN["local"]))
-        self.assertEqual(free["remark"], "stg; LiteLLM key alias newapi-stg-litellm")
-        self.assertEqual(free["base_url"], "http://svc-a8389061-litellm.paas-ws-32e92be2.svc.cluster.local:4000")
-        self.assertTrue(all(ch["key"] == UPSTREAM_KEY for ch in self.fake.channels))
+        self.assertEqual(paid["remark"], "stg; LiteLLM key alias newapi-stg-litellm")
+        self.assertEqual(paid["base_url"], "http://svc-a8389061-litellm.paas-ws-32e92be2.svc.cluster.local:4000")
+        self.assertEqual(paid["key"], UPSTREAM_KEY)
         self.assertEqual(self.verify()[0], 0)
         # second run: nothing to do, no key needed
         rc, out, _ = self.apply()
         self.assertEqual(rc, 0, out)
-        self.assertEqual(len(self.calls("POST", "/api/channel/")), 2)
-        self.assertEqual(out.count("\nok "), 2)
+        self.assertEqual(len(self.calls("POST", "/api/channel/")), 1)
+        self.assertEqual(out.count("\nok "), 1)
 
     def test_with_internal_key_from_env(self):
         with mock.patch.dict(os.environ, {"NA_TEST_KEY": UPSTREAM_KEY}):
             rc, out, _ = self.apply("--key-env", "NA_TEST_KEY", "--with-internal")
         self.assertEqual(rc, 0, out)
-        self.assertEqual(sorted(c["group"] for c in self.fake.channels), ["default", "free", "internal"])
+        self.assertEqual(sorted(c["group"] for c in self.fake.channels), ["default", "internal"])
         internal = next(c for c in self.fake.channels if c["group"] == "internal")
         self.assertEqual(na._norm_set(internal["models"]), sorted(PLAN["internal"]))
 
@@ -1237,7 +1287,7 @@ class TestChannels(Base):
     def test_dry_run_reports_missing_as_failure(self):
         rc, out, _ = self.apply("--dry-run", target=None)
         self.assertEqual(rc, 1, out)
-        self.assertEqual(out.count("MISSING"), 2)
+        self.assertEqual(out.count("MISSING"), 1)
         self.assertIn("no key given", out)
         # with a key, the dry run checks it too
         bad = self.private("bad-key", "not-a-key")
@@ -1247,44 +1297,41 @@ class TestChannels(Base):
         self.assertIn("key checked", out)
         self.assertEqual(self.writes(), [])
 
-    def test_na04_case_bad_key_writes_nothing(self):
-        """Paid channel drifted, free channel missing, bad key: no partial update."""
+    def test_bad_key_writes_nothing(self):
+        """Paid channel drifted, internal channel missing, bad key: no partial update."""
         self.apply("--key-file", self.key_file)
         paid = next(c for c in self.fake.channels if c["group"] == "default")
         self.fake.channels = [paid]
         paid["models"] += ",qwen3-4b-aicoder,qwen3-4b-cluster1"  # the prod layout before NA-04
         self.fake.requests.clear()
         bad = self.private("bad-key", "not-a-key")
-        for extra in (["--update", "--key-file", bad], ["--update"]):
+        for extra in (["--update", "--with-internal", "--key-file", bad], ["--update", "--with-internal"]):
             rc, _, _ = self.apply(*extra)
             self.assertEqual(rc, 2, extra)
         self.assertEqual(self.writes(), [])
         self.assertIn("qwen3-4b-aicoder", paid["models"])
-        # a good key: the free channel is created first, then the paid one fixed
-        rc, out, _ = self.apply("--update", "--key-file", self.key_file)
+        # a good key: the missing channel is created first, then the paid one fixed
+        rc, out, _ = self.apply("--update", "--with-internal", "--key-file", self.key_file)
         self.assertEqual(rc, 0, out)
         self.assertEqual([r[0] for r in self.writes()], ["POST", "PUT"])
         self.assertEqual(na._norm_set(paid["models"]), sorted(PLAN["api"]))
 
-    def test_dedicated_free_key(self):
-        rc, out, _ = self.apply("--key-file", self.key_file, "--free-key-file", self.free_key_file,
-                                "--free-key-alias", "newapi-stg-litellm-free")
-        self.assertEqual(rc, 0, out)
-        by = {c["group"]: c for c in self.fake.channels}
-        self.assertEqual((by["default"]["key"], by["free"]["key"]), (UPSTREAM_KEY, FREE_KEY))
-        self.assertEqual(by["free"]["remark"], "stg; LiteLLM key alias newapi-stg-litellm-free")
-        self.assertEqual(self.apply("--free-key-file", self.free_key_file)[0], 2)  # alias required
+    def test_free_channel_options_are_gone(self):
+        """The dedicated free-channel key went with the free trial (PROD-ALIGN D)."""
+        for extra in (["--free-key-file", self.second_key_file, "--free-key-alias", "x"], ["--group", "free"]):
+            rc, _, _ = self.apply("--key-file", self.key_file, *extra)
+            self.assertEqual(rc, 2, extra)
+        self.assertEqual(self.writes(), [])
 
-    def test_rekey_only_the_free_channel(self):
-        self.apply("--key-file", self.key_file)
+    def test_rekey_only_the_internal_channel(self):
+        self.apply("--key-file", self.key_file, "--with-internal")
         self.fake.requests.clear()
-        rc, out, _ = self.apply("--group", "free", "--update", "--rekey", "--free-key-file", self.free_key_file,
-                                "--free-key-alias", "newapi-stg-litellm-free")
+        rc, out, _ = self.apply("--group", "internal", "--update", "--rekey", "--key-file", self.second_key_file)
         self.assertEqual(rc, 0, out)
         (put,) = self.calls("PUT", "/api/channel/")
-        self.assertEqual(put[3]["key"], FREE_KEY)
+        self.assertEqual(put[3]["key"], SECOND_KEY)
         by = {c["group"]: c for c in self.fake.channels}
-        self.assertEqual((by["default"]["key"], by["free"]["key"]), (UPSTREAM_KEY, FREE_KEY))
+        self.assertEqual((by["default"]["key"], by["internal"]["key"]), (UPSTREAM_KEY, SECOND_KEY))
         self.assertEqual(self.apply("--rekey", "--key-file", self.key_file)[0], 2)  # needs --update
 
     def test_drift_reported_then_updated_key_kept(self):
@@ -1316,7 +1363,7 @@ class TestChannels(Base):
 
     def test_duplicate_names_refused(self):
         self.apply("--key-file", self.key_file)
-        self.fake.channels.append(dict(self.fake.channels[1], id=3))
+        self.fake.channels.append(dict(self.fake.channels[0], id=3))
         rc, out, _ = self.apply("--update")
         self.assertEqual(rc, 1)
         self.assertIn("2 channels with this name", out)

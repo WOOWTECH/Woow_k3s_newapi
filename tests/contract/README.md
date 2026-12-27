@@ -5,7 +5,7 @@
 `tests/contract/reports/`，CI 才會綠（`docs/OPERATIONS.md`〈升版〉、`gate_check.py`）。
 
 - `C01–C27`：〔PROV〕`notes/I2-provisioning-contract.md §6.3`（new-api API 契約）。
-- `F01–F12`：〔FREE〕`notes/I1-free-tier-limits.md §7`／DESIGN §8.3（免費試用與限流）。
+- `F01–F12`：**AI 免費試用已移除**（本人 2026-12-25；PROD-ALIGN D7 的 PR-1）。這組 id 原本釘〔FREE〕§7 的免費試用，現在改成反向斷言：選項與 `deploy/settings*.json` 都沒有 free 群組（F01）；代理對 free 金鑰、移到 free、`group=free` 查 log 一律回 403 `denied` `free_group_removed`（F02–F04）；付費金鑰叫不到退役的免費模型（F05）；遺留的 free 金鑰仍可經代理 status_only 停用（F06），但 new-api 本身拒絕用它轉發（F08）；`/api/pricing` 與 `/api/user/self/groups` 看不到 free（F09）。付費限流相關的 F07（上限＝宣告值）、F10（透支量測）、F11（Valkey 重啟後付費限流恢復）、F12（Redis key，rc.53 依分組分開計數）保留，改用付費金鑰。逐條見 `test_free_tier_f.py` 開頭與 `ids.py`。
 - `X01–X09`：代理契約，DESIGN §8.3／`extra/newapi-proxy/README.md`。
 
 純標準庫＋pytest。沒設定目標的測試會 **skip**（所以沒有叢集也能 collect）；但 gate 模式
@@ -20,15 +20,16 @@
 | 不吃別人的命令 | 不再接受環境變數給的 psql／kill／valkey 命令；只接受 kubectl 執行檔，命令由 `kube.py` 組，一律 `-n new-api-stg`。SQL 一律 `default_transaction_read_only=on`；唯一例外是 X06／X09 對**套件自己的測試帳號**做 `SELECT … FOR UPDATE` 再 ROLLBACK（不改任何資料）。 |
 | 不撞車 | 一次只能一個 run：開跑時建 ConfigMap `new-api-stg/newapi-contract-run-lock`（已存在就拒絕，訊息附刪除指令），結束時刪掉。 |
 | 不打爆限流 | 每個 CT 路由呼叫前先讀 Valkey 的 `rateLimit:v2:ip:CT:127.0.0.1`（與 root 的 `UC:security-verification`），桶滿就等到視窗重置（`budget.py`）。 |
-| 改設定一定改回 | F02／F05 反例／F09 只在 disruptive 視窗跑；改之前確認 stg 現值等於 `deploy/settings*.json` 的宣告值（否則拒絕）、寫 0600 還原筆記並印出還原指令；結束時改回**宣告值**並重讀；整個 session 結束跑 `verify-settings`，非 0 就整個 run 失敗。 |
+| 改設定一定改回 | 免費試用移除後，F 測試**不再翻任何設定**（F01／F07／F11／F12 只用設定 PAT 讀 `GET /api/option/`；selfcheck 會擋 F 測試再用 `settings_admin`）。翻轉機制（`settings.py`）保留給之後的對照測試：改之前確認 stg 現值等於 `deploy/settings*.json` 的宣告值（否則拒絕）、寫 0600 還原筆記並印出還原指令；結束時改回**宣告值**並重讀；整個 session 結束跑 `verify-settings`，非 0 就整個 run 失敗。 |
 | 不留垃圾 | 每個測試使用者在 `POST /api/user/` 成功的當下就登記；結束時 sweep 依前綴搜尋，刪掉所有還活著的測試使用者（root step-up 的**硬刪除**），並用唯讀 SQL 確認這次的使用者沒有剩下 relay key；有剩就整個 run 失敗。 |
 
 ## 離線自檢（CI 跑這個）
 
 ```bash
-python3 tests/contract/selfcheck.py        # 10 項：簽章 golden vector、去敏＋所有 fixture 的驗收 grep 與代理 reason、
+python3 tests/contract/selfcheck.py        # 12 項：簽章 golden vector、去敏＋所有 fixture 的驗收 grep 與代理 reason、
                                            # 每個 id 都有標記的測試（AST，等同 collect-only）、config／redaction／
-                                           # CT budget／設定護欄／報告合併的邏輯、已 commit 的 gate 報告
+                                           # CT budget／設定護欄／報告合併的邏輯、已 commit 的 gate 報告、
+                                           # 免費試用移除（denied/free_group_removed、F 測試不翻設定）
 python3 tests/contract/gate_check.py --base-ref origin/main   # 改了 image 釘選就要有對應的綠色報告
 ```
 
@@ -45,7 +46,7 @@ CI 不裝 pytest、不連叢集：跑上面兩支（`.gitea/workflows/ci.yml`）
 |---|---|
 | kubectl | 能 `-n new-api-stg` 讀 pod／exec／port-forward／建刪 ConfigMap；disruptive 視窗另需 rollout restart 與刪 pod |
 | `~/.config/newapi-stg/pat-contract`（0600） | stg **root** 為這次測試建的 PAT：`user:read`、`user:write`、`log:read`（不要借代理的 AP／OP） |
-| `~/.config/newapi-stg/pat-settings`（0600） | stg root 的 `option:read`＋`option:write` PAT，只給設定翻轉與 verify-settings 用 |
+| `~/.config/newapi-stg/pat-settings`（0600） | stg root 的 `option:read`＋`option:write` PAT：F01／F07／F11／F12 唯讀比對選項、設定翻轉與 verify-settings |
 | `~/.config/newapi-stg/root-credentials`（0600） | `url=https://newapi-stg.woowtech.io`、`username=`、`password=`（stg root 沒有 2FA）：admin step-up（硬刪除、C03 admin context、C27） |
 | 代理簽章金鑰 | WEB 與 CRON 兩把，從 `paas-stg-system/paas-stg-newapi-proxy-client` 讀進 env（不落地、不印） |
 | 模型 | `NEWAPI_CONTRACT_PAID_MODEL`＝最便宜的付費模型；F10 另用 `NEWAPI_CONTRACT_F10_MODEL`＝`default` 分組**輸出價最高**的模型（測試會檢查是不是） |
@@ -74,9 +75,9 @@ export NEWAPI_CONTRACT_RECORD_DIR=tests/contract/fixtures      # 順便把 live 
 NEWAPI_CONTRACT_REPORT=/tmp/na03-main.json pytest tests/contract
 ```
 
-### 2. disruptive 視窗（**先通知負責人**：aimodels demo 的免費試用會暫時不能用，約 15–20 分鐘）
+### 2. disruptive 視窗（**先通知負責人**，約 10–15 分鐘）
 
-改全站設定（F02、F05 反例、F09）、重啟 Valkey（F11：new-api 後台要重新登入、限流歸零）、殺一個代理 pod（X09）、
+重啟 Valkey（F11：new-api 後台要重新登入、限流歸零）、殺一個代理 pod（X09）、
 F10 的 200 並發（打共用的 LiteLLM svc203）：
 
 ```bash
@@ -112,8 +113,8 @@ cp /tmp/na03.json tests/contract/reports/<newapi tag>_<proxy sha 前 12 碼>.jso
 ```
 
 報告每個 id 一個狀態，最差的贏：`fail` > `partial`（有子測試 skip，或測試自己標了只測到一部分）> `skip` > `pass`。
-`known_partial` 只有 F06（每日上限的 5 分鐘停用、00:00 恢復、`disabled_by=suspend` 是 PaaS 的 meter，LLM-10 驗收；
-這裡只釘 new-api 的基本操作），不擋 gate。live 打不到的部分（C13 的同級權限訊息、C25 的
+`known_partial` 目前沒有任何 id（原本的 F06 是免費試用每日上限，已隨免費試用移除；`ids.KNOWN_PARTIAL` 留著給之後確實只能測一部分的 id），
+列在那裡的 id 才不擋 gate。live 打不到的部分（C13 的同級權限訊息、C25 的
 `ACCESS_TOKEN_ROUTE_UNDECLARED`、C18 的 token 啟用錯誤）列在報告的 `notes`，附原始碼證據。
 
 ## 限流預算與時間
@@ -125,7 +126,7 @@ cp /tmp/na03.json tests/contract/reports/<newapi tag>_<proxy sha 前 12 碼>.jso
 | CT 合成 IP `198.19.255.216–.255`（每個 IP 自己的桶） | 經代理的套件測試帳號（X、C24、C25 的 session 上限：每 IP 最多 19 次） | 不碰別人 |
 
 套件每次 CT 呼叫前讀 Valkey，桶滿就等到重置（終端機會印 `CT budget: … waiting Ns`），所以**不需要**手動分段；
-主 run 的時間大多花在等 CT 視窗、F 測試之間等免費 token bucket 回滿（每個約 60 秒）、X01／X02 等
+主 run 的時間大多花在等 CT 視窗、F07 前等付費的每分鐘視窗清空（約 60 秒）、X01／X02 等
 `last_used_at` 的 60 秒節流，以及最後等 1 小時的 UP 過期（C25，最多 40 分鐘）。
 `NEWAPI_CONTRACT_SKIP_SLOW=1` 可做快速檢查（不能當 gate）。
 
@@ -136,9 +137,9 @@ cp /tmp/na03.json tests/contract/reports/<newapi tag>_<proxy sha 前 12 碼>.jso
   所以 `kube.port_forward` 會在 kubectl 結束時用同一個本機 port 重開、每 30 秒開一次空連線保持通道，client 對
   loopback 被拒絕的連線（請求根本沒送出）最多重試 120 秒（簽章請求 20 秒，ts 只有 30 秒有效）、GET 遇到 reset 也重試；
   POST 遇到 reset 不重試（可能已經送到）。X09 自己的 `pod/` port-forward 不重開（它要的就是斷線）。
-- **免費渠道的 `param_override` 會蓋掉 client 的 `max_tokens`**（U18，F01 量）：`max_tokens: 1` 打「ping」，Qwen 會
-  想 352 個 token、花 22 秒，F03／F05 的時間假設（10 個 burst、每 6 秒 1 個）就全失效。`relay.chat` 預設改用
-  `/no_think Reply with the single word: ok`（2 個 token、約 0.6 秒）。
+- **免費渠道的 `param_override` 會蓋掉 client 的 `max_tokens`**（U18，當時的 F01 量；免費試用已移除，留作紀錄）：`max_tokens: 1` 打「ping」，Qwen 會
+  想 352 個 token、花 22 秒，當時 F03／F05 的時間假設就全失效。`relay.chat` 預設改用
+  `/no_think Reply with the single word: ok`（2 個 token、約 0.6 秒），付費模型一樣適用。
 
 ## 清理
 
