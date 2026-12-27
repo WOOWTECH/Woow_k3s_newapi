@@ -28,10 +28,6 @@
   "z-ai/glm-5.3",
   "z-ai/glm-5.3-flash"
  ],
- "local": [
-  "qwen3-4b-aicoder",
-  "qwen3-4b-cluster1"
- ],
  "internal": [
   "apporo/gpt-5.6-luna",
   "apporo/gpt-5.6-sol",
@@ -81,8 +77,6 @@
   "chatgpt/gpt-5.6-terra": 1.0,
   "chatgpt/gpt-5.6-luna": 0.1,
   "toypark1234/gpt-5.6-sol": 1.0,
-  "qwen3-4b-aicoder": 0.025,
-  "qwen3-4b-cluster1": 0.025,
   "toypark1234/gpt-6.1-sol": 1.0,
   "toypark1234/gpt-6-astra": 5.0,
   "toypark1234/gpt-6-sol": 1.0,
@@ -134,8 +128,6 @@
   "chatgpt/gpt-5.6-terra": 5.0,
   "chatgpt/gpt-5.6-luna": 6.0,
   "toypark1234/gpt-5.6-sol": 5.0,
-  "qwen3-4b-aicoder": 4.0,
-  "qwen3-4b-cluster1": 4.0,
   "toypark1234/gpt-6.1-sol": 5.0,
   "toypark1234/gpt-6-astra": 5.0,
   "toypark1234/gpt-6-sol": 5.0,
@@ -238,8 +230,6 @@
   "chatgpt/gpt-5.6-terra": "subscription; priced as openai/gpt-6-sol",
   "chatgpt/gpt-5.6-luna": "subscription; priced as openai/gpt-5.6-luna",
   "toypark1234/gpt-5.6-sol": "subscription; priced as openai/gpt-6-sol",
-  "qwen3-4b-aicoder": "self-hosted placeholder",
-  "qwen3-4b-cluster1": "self-hosted placeholder",
   "toypark1234/gpt-6.1-sol": "subscription; priced as openai/gpt-6.1-sol",
   "toypark1234/gpt-6-astra": "subscription; priced as openai/gpt-6-astra",
   "toypark1234/gpt-6-sol": "subscription; priced as openai/gpt-6-sol",
