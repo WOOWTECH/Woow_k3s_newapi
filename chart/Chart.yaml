@@ -7,6 +7,12 @@ description: >-
 type: application
 # 3.x = Gitea rewrite (woow-paas/Woow_k3s_newapi). 2.x was the GitHub
 # WOOWTECH/Woow_k3s_newapi chart (latest image, NodePort), retired 2026-10-04.
+# version and appVersion are left as they were on purpose when newapi.image moved
+# to v1.0.0-rc.53: both render into the app.kubernetes.io/version and
+# helm.sh/chart labels of every pod template (templates/_helpers.tpl), so a
+# change would roll postgres, valkey, newapi-proxy and cloudflared in every
+# release at its next helm upgrade, not just the master image. The image that
+# runs is chart/values.yaml newapi.image (or a site's override).
 version: 3.1.1
 appVersion: "v1.0.0-rc.44"
 home: https://git-prod.woowtech.io/woow-paas/Woow_k3s_newapi

@@ -26,8 +26,10 @@ newapi:
   # upgrade stg New API to the latest release first). Applied to new-api-stg
   # as Helm rev 12 on 2026-12-24 21:53 +08 (restore point bk-79bcfe6aae5789e7ce07).
   # Multi-arch index digest; cosign keyless-signed by QuantumNous/new-api
-  # (scripts/verify-image.sh v1.0.0-rc.53 passed 2026-12-25). Production keeps
-  # the chart default (rc.44). Rollback: delete this image block.
+  # (scripts/verify-image.sh v1.0.0-rc.53 passed 2026-12-25). The chart default
+  # is rc.53 as well now (PROD-ALIGN chart rc.53), so deleting this block no
+  # longer rolls back: pin tag v1.0.0-rc.44 / digest
+  # sha256:67bf271602177ff31bbb4b34f20d5f33003d3108514bd23412cff66498c05a84 here.
   image:
     repository: docker.io/calciumion/new-api
     tag: v1.0.0-rc.53
