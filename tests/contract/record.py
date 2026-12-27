@@ -56,6 +56,7 @@ STATIC_PROXY = [
     ("proxy_denied_reveal_token_mismatch", "denied", "reveal_token_mismatch"),
     ("proxy_denied_manage_target", "denied", "manage_target"),
     ("proxy_denied_manage_not_found", "denied", "manage_not_found"),
+    ("proxy_denied_free_group_removed", "denied", "free_group_removed"),
     ("proxy_budget", "budget", "hourly_cap"),
     ("proxy_busy_inflight", "busy", "inflight"),
     ("proxy_busy_replay_store", "busy", "replay_store"),

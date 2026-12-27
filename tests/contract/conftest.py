@@ -340,7 +340,8 @@ def proxy_web(cfg, origins):
 
 @pytest.fixture(scope="session")
 def settings_admin(cfg, newapi_base, budget, request):
-    """Root option read/write for the F control tests (disruptive window only)."""
+    """Root option read/write for control flips (disruptive window only; no F test
+    flips anything since the free-trial removal, see settings.py)."""
     if not cfg.disruptive:
         pytest.skip("NEWAPI_CONTRACT_DISRUPTIVE!=1 (flips a global stg setting; announced window only)")
     if not cfg.settings_pat_file:
@@ -358,6 +359,23 @@ def settings_admin(cfg, newapi_base, budget, request):
         st.settings = SettingsAdmin(newapi.Client(newapi_base, token=pat, budget=budget), target="stg",
                                     notify=st.note)
     return st.settings
+
+
+@pytest.fixture(scope="session")
+def settings_reader(cfg, newapi_base, budget, request):
+    """Read-only view of the live options for F01/F07/F12 (``GET /api/option/``
+    is RootAuth: the settings PAT). Never writes: only ``live()`` and
+    ``declared`` are used, so no disruptive window is needed."""
+    if not cfg.settings_pat_file:
+        pytest.skip("NEWAPI_CONTRACT_SETTINGS_PAT_FILE unset (root option:read PAT)")
+    from .settings import SettingsAdmin
+
+    try:
+        pat = load_pat(cfg.settings_pat_file, "settings PAT")
+    except ConfigError as e:
+        pytest.exit(str(e), returncode=3)
+    return SettingsAdmin(newapi.Client(newapi_base, token=pat, budget=budget), target="stg",
+                         notify=_state(request.config).note)
 
 
 @pytest.fixture(scope="session")
@@ -442,33 +460,39 @@ def consumer(cfg, lab):
         user.cleanup()
 
 
-class FreeConsumer:
-    """The F-tests' one user: a UP, a trial key and a paid key (one batch
-    reveal). The per-user rate buckets are shared, so each test waits for the
-    free token bucket to refill (``wait_full``) instead of making a new user."""
+class FConsumer:
+    """The F-tests' one direct user: a UP, a paid key and a leftover ``group:
+    free`` key made directly at new-api (one batch reveal). The per-user paid
+    rate window is shared, so a test that needs it idle waits it out
+    (``wait_full``) instead of making a new user."""
 
-    BUCKET_REFILL = 62  # 10 per minute -> full after 60 s idle
+    BUCKET_REFILL = 62  # a 1-minute window is empty again after 60 s idle
 
-    def __init__(self, user, up, trial_id, trial_key, paid_id, paid_key):
+    def __init__(self, user, up, free_id, free_key, paid_id, paid_key):
         self.user, self.up = user, up
-        self.trial_id, self.trial_key = trial_id, trial_key
+        self.free_id, self.free_key = free_id, free_key
         self.paid_id, self.paid_key = paid_id, paid_key
-        self.last_free = 0.0
+        self.last_used = 0.0
 
     @property
     def upc(self):
         return self.user.up_client(self.up)
 
     def touched(self):
-        self.last_free = time.time()
+        self.last_used = time.time()
 
     def wait_full(self):
-        wait = self.BUCKET_REFILL - (time.time() - self.last_free)
+        wait = self.BUCKET_REFILL - (time.time() - self.last_used)
         if wait > 0:
             time.sleep(wait)
 
     def quota(self):
         return (self.upc.get("/api/user/self").data or {}).get("quota")
+
+    def token(self, token_id):
+        """The key's list item (group, status) as new-api has it, via the UP."""
+        items = (self.upc.get("/api/token/?p=1&page_size=100").data or {}).get("items") or []
+        return next((t for t in items if t.get("id") == token_id), None)
 
     def set_wallet(self, admin, target):
         """Admin add/subtract (direct, not through the proxy) to reach ``target``."""
@@ -491,10 +515,10 @@ def f_consumer(cfg, lab):
     try:
         user.login()
         up, _ = user.create_up()
-        trial_id = user.make_trial_key(up, [cfg.free_model])
+        free_id = user.make_legacy_free_key(up)
         paid_id = user.make_paid_key(up)
-        keys = user.batch_reveal(up, [trial_id, paid_id])
-        yield FreeConsumer(user, up, trial_id, keys.get(trial_id), paid_id, keys.get(paid_id))
+        keys = user.batch_reveal(up, [free_id, paid_id])
+        yield FConsumer(user, up, free_id, keys.get(free_id), paid_id, keys.get(paid_id))
     finally:
         user.cleanup()
 
