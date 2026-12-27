@@ -21,11 +21,14 @@ avoidNodes:
 newapi:
   image:
     repository: docker.io/calciumion/new-api
-    tag: v1.0.0-rc.44
+    tag: v1.0.0-rc.53
     # Multi-arch index digest; cosign keyless-signed by
-    # QuantumNous/new-api docker-build.yml @ refs/tags/v1.0.0-rc.44
-    # (commit 633b4c5b). Check with scripts/verify-image.sh before bumping.
-    digest: sha256:67bf271602177ff31bbb4b34f20d5f33003d3108514bd23412cff66498c05a84
+    # QuantumNous/new-api docker-build.yml @ refs/tags/v1.0.0-rc.53
+    # (commit 01432535). Check with scripts/verify-image.sh before bumping.
+    # Same pin new-api-stg has run since 2026-12-24 (deploy/woow-k3s-stg.yaml,
+    # PR #70) and deploy/woow-k3s.yaml sets for production (PR #71, A1).
+    # Previous default: v1.0.0-rc.44 @ sha256:67bf2716... (commit 633b4c5b).
+    digest: sha256:23e75ce025da34f2cbb9e5f232fb5ee8db511e01d9ccc600771cf9e2e53cec3f
     pullPolicy: IfNotPresent
   # Master runs migrations and cron jobs and has no migration lock: exactly
   # one replica, Recreate strategy. Scale out with slave.replicas instead.
@@ -90,6 +93,7 @@ valkey:
   # common/limiter/lua/rate_limit.lua at newapi.image.tag. Valkey loads it on
   # every start (templates/valkey.yaml). When bumping newapi.image, re-copy
   # the file from the new tag; CI fails if this value and the file disagree.
+  # v1.0.0-rc.53 ships the same file byte for byte as rc.44 (sha1 unchanged).
   rateLimitScriptSha1: f69f9466276c43292de571879e5bf5e742a68976
   resources:
     requests:

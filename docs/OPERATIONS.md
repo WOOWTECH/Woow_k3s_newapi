@@ -168,7 +168,7 @@ PaaS「AI 模型」分頁假設 new-api 長這個樣子。依 DESIGN §4.4 I8，
 
 沒先通知就改，PaaS 會在下一次檢查時把整個 AI 模型分頁轉成維護中。
 
-**升版**：伺服器的 `version` 不等於 `INVARIANTS_FOR_VERSION`（目前 `v1.0.0-rc.44`）時，`verify-settings` 一律失敗：限流的不變量只在 rc.44 驗證過。CI 的 `verify-settings --offline` 也會在 `chart/values.yaml` 的 `newapi.image.tag` 不等於 `INVARIANTS_FOR_VERSION` 時失敗，所以升版 PR 一定要連同不變量一起審。步驟見下一節〈升版〉。
+**升版**：伺服器的 `version` 不等於 `INVARIANTS_FOR_VERSION`（目前 `v1.0.0-rc.53`；2026-12-27 chart 預設映像升 rc.53 時重審）時，`verify-settings` 一律失敗：限流的不變量只在這個版本驗證過。CI 的 `verify-settings --offline` 也會在 `chart/values.yaml` 的 `newapi.image.tag` 不等於 `INVARIANTS_FOR_VERSION` 時失敗，所以升版 PR 一定要連同不變量一起審。步驟見下一節〈升版〉。
 
 ## 升版
 
@@ -376,10 +376,10 @@ prod 的新 PVC 目標維持 20Gi、stg 5Gi；部署前必須同時核對 Longho
 ### 保留 180 天
 
 - `newapi-retention` 每天 **04:30 Asia/Taipei**，保留 `retention.days: 180` 天；chart 拒絕改成其他天數，避免未審閱的資料刪除政策。
-  rc.44 的 [model/log.go](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.44/model/log.go)
-  與 [model/audit_log.go](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.44/model/audit_log.go)
-  皆為 `CreatedAt int64`／PostgreSQL `bigint`，內容是 Unix 秒數，不能用 timestamp 直接比較。
-  來源 URL、檔案 SHA-256 與欄位宣告記於 `tests/maintenance/fixtures/rc44-schema.json`；升版需重新核對。
+  rc.53 的 [model/log.go](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.53/model/log.go)
+  與 [model/audit_log.go](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.53/model/audit_log.go)
+  皆為 `CreatedAt int64`／PostgreSQL `bigint`，內容是 Unix 秒數，不能用 timestamp 直接比較（rc.44 相同；rc.53 的 audit_log 只多一個索引）。
+  來源 URL、檔案 SHA-256 與欄位宣告記於 `tests/maintenance/fixtures/rc53-schema.json`（前一版 `rc44-schema.json` 保留作紀錄）；升版需重新核對。
   工作啟動時先確認兩張表的時間欄位都是 bigint，才開始刪除。
 - 同一次執行固定 cutoff，僅刪 `created_at < floor(epoch(now())) - days*86400`。
   每批最多 **10,000** 列、每批獨立交易、批間 sleep 1 秒；`FOR UPDATE SKIP LOCKED` 跳過

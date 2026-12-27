@@ -491,12 +491,18 @@ def take_snapshot(c, path, opts=None, keys=None):
 # after the PaaS side has been told and updated (docs/OPERATIONS.md,
 # "PaaS 依賴的設定不變量").
 
-# Version the rate-limit invariants were validated on: rc.44 counts every
-# group in one bucket (upstream fix 45fbb149f, unreleased). Another server
-# version fails verify-settings until DESIGN §7.1 has been re-checked and
-# this constant and deploy/settings.json are updated together; the offline
-# check also fails while chart/values.yaml pins another newapi.image.tag.
-INVARIANTS_FOR_VERSION = "v1.0.0-rc.44"
+# Version the rate-limit invariants were validated on. rc.44 counted every
+# group in one bucket; rc.53 gives a group that has its own
+# ModelRequestRateLimitGroup entry separate keys (rateLimit:<uid>:<group>,
+# rateLimit:MRRLS:<uid>:<group>) and leaves the others on the shared
+# rateLimit:<uid> (middleware/model-rate-limit.go, rc.44 -> rc.53 diff). The rules below stay safe on rc.53: Count 0 still means no
+# shared cap, and the overridden group's bucket can no longer be refilled by
+# another group (2026-12-27 review, PROD-ALIGN chart rc.53; the free-group
+# rules themselves go with PR-0). Another server version fails verify-settings
+# until DESIGN §7.1 has been re-checked and this constant and
+# deploy/settings.json are updated together; the offline check also fails
+# while chart/values.yaml pins another newapi.image.tag.
+INVARIANTS_FOR_VERSION = "v1.0.0-rc.53"
 MARKUP = 1.3                  # DECISIONS D5: GroupRatio.default
 POINTS_PER_USD = 32           # DECISIONS D5: R, never changes
 # Narrow non-price repair. Set the exchange rate before selecting CUSTOM so
@@ -970,7 +976,7 @@ def _display_status(c, a):
         raise Fatal("display-settings requires a known ServerAddress matching --target")
     exempt = {"status." + field for _, field, _ in DISPLAY_SETTINGS}
     if any(problem for name, _, problem in check_status(status) if name not in exempt):
-        raise Fatal("display-settings requires rc.44 and matching non-display status invariants")
+        raise Fatal(f"display-settings requires {INVARIANTS_FOR_VERSION} and matching non-display status invariants")
     return status
 
 

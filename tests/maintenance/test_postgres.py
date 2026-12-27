@@ -14,7 +14,7 @@ from test_maintenance import ROOT, SCRIPTS, run
 
 class SchemaProvenanceTests(unittest.TestCase):
     def test_schema_evidence_matches_pinned_tag_and_bigint_declarations(self):
-        fixture=json.loads((ROOT/'tests/maintenance/fixtures/rc44-schema.json').read_text())
+        fixture=json.loads((ROOT/'tests/maintenance/fixtures/rc53-schema.json').read_text())
         self.assertIn('tag: '+fixture['tag'],(ROOT/'chart/values.yaml').read_text())
         for model in fixture['models'].values():
             self.assertRegex(model['created_at_declaration'],r'CreatedAt\s+int64')
