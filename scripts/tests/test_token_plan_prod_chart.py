@@ -16,6 +16,14 @@ RELAY_LABELS = {**private.RELAY_LABELS, private.INSTANCE: RELEASE}
 ODOO_LABELS = {private.INSTANCE: "paas-odoo-platform", private.COMPONENT: "server"}
 DNS = private.peer({"k8s-app": "kube-dns"}, "kube-system")
 PRIVATE_ERROR = r"(?i)execution error at .*\): .*(private|token[ -]?plan)"
+# The relay image staging's token-plan-relay-stg has run since 2026-12-25
+# (Helm rev 3); see test_prod_uses_the_staging_proven_relay_image.
+STAGING_PROVEN_RELAY = {
+    "repository": "docker.io/calciumion/new-api",
+    "tag": "v1.0.0-rc.53",
+    "digest": "sha256:23e75ce025da34f2cbb9e5f232fb5ee8db511e01d9ccc600771cf9e2e53cec3f",
+    "pullPolicy": "IfNotPresent",
+}
 
 
 def prod_manifests():
@@ -281,21 +289,43 @@ class ProdChartTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assert_refused(overrides={field: "unexpected-relay"})
 
-    def test_prod_uses_the_contract_tested_staging_image(self):
-        report = private.ROOT / "tests/contract/reports/v1.0.0-rc.44_3947d2b08d08.json"
-        data = json.loads(report.read_text(encoding="utf-8"))
-        pin = data["env"]["declared"]["newapi"]
-        for key in ("fail", "missing", "partial", "skip"):
-            self.assertEqual(data["summary"][key], 0)
-        self.assertEqual(data["summary"]["pass"], 47)
-        self.assertEqual(data["summary"]["known_partial"], 1)
-        key = "Deployment", f"{RELEASE}-master"
-        (relay,) = prod_manifests()[key]["spec"]["template"]["spec"]["containers"]
-        self.assertEqual(relay["image"], f"docker.io/calciumion/new-api:{pin['tag']}@{pin['digest']}")
-        for prop, value in (("repository", "example.invalid/relay"),
-                            ("tag", "latest"), ("pullPolicy", "Always")):
-            with self.subTest(prop=prop):
-                self.assert_refused(overrides={"newapi": {"image": {prop: value}}})
+    def test_prod_uses_the_staging_proven_relay_image(self):
+        """Production's relay runs exactly the image staging's relay already ran.
+
+        Replaces test_prod_uses_the_contract_tested_staging_image, which
+        required tests/contract/reports/<tag>_3947d2b08d08.json for the relay
+        pin. 2026-12-26 本人同意以 stg 實跑證據取代 NA-03 報告
+        （PROD-ALIGN D1／§4.1-9）: the evidence for v1.0.0-rc.53 is
+        token-plan-relay-stg Helm rev 3, live since 2026-12-25 10:55 +08, whose
+        values deploy/token-plan-private-stg.yaml now records.
+
+        The protection stays: the pin is spelled out below, staging's committed
+        values must render it, production must render the same image, and the
+        chart still refuses any other repository, tag, digest or pull policy.
+        A new relay image needs a reviewed change here (and its staging run or
+        NA-03 report), not just matching values.
+        """
+        (stg_relay,) = private.manifests()["Deployment", f"{private.RELEASE}-master"][
+            "spec"]["template"]["spec"]["containers"]
+        (relay,) = prod_manifests()["Deployment", f"{RELEASE}-master"][
+            "spec"]["template"]["spec"]["containers"]
+        pin = STAGING_PROVEN_RELAY
+        image = f"{pin['repository']}:{pin['tag']}@{pin['digest']}"
+        self.assertEqual(image, private.RELAY_IMAGE)
+        self.assertEqual(stg_relay["image"], image)
+        self.assertEqual(relay["image"], stg_relay["image"])
+        self.assertEqual(relay["imagePullPolicy"], pin["pullPolicy"])
+        rc44 = "sha256:67bf271602177ff31bbb4b34f20d5f33003d3108514bd23412cff66498c05a84"
+        for image_override in (
+            {"repository": "example.invalid/relay"},
+            {"tag": "latest"},
+            {"tag": "v1.0.0-rc.52"},
+            {"pullPolicy": "Always"},
+            {"tag": "v1.0.0-rc.44", "digest": rc44},
+            {"digest": rc44},
+        ):
+            with self.subTest(image=image_override):
+                self.assert_refused(overrides={"newapi": {"image": image_override}})
 
 
 def objects_as_list(objects):
