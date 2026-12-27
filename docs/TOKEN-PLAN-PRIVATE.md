@@ -28,7 +28,7 @@ python3 -B -m unittest discover -s scripts/tests -p 'test_token_plan_*chart.py'
 
 每次只使用表中同一欄的 release、namespace、values 和身分。兩套名稱均為保留名稱。請全新建立獨立 release，不可將舊的共用 release 改為私有模式。先完成 staging 驗收，再以相同的映像摘要驗證正式環境。請勿將 staging 的 Secret、CA、資料庫或使用者搬到正式環境。
 
-正式私有 relay 沿用 staging 的 rc.44 [完整契約報告](../tests/contract/reports/v1.0.0-rc.44_3947d2b08d08.json)。執行 `python3 -B tests/contract/gate_check.py --base-ref origin/main` 檢查共用站的映像配對，再以正式私有 Helm 測試核對實際渲染出的 relay 摘要。該報告只涵蓋既有契約，另須實測正式私有網路、憑證及計費。
+正式私有 relay 使用 staging 私有 relay 已實跑的映像：v1.0.0-rc.53（`sha256:23e75ce0…`，token-plan-relay-stg Helm rev 3，2026-12-25 起）。2026-12-26 本人同意以 stg 實跑證據取代 NA-03 契約報告（PROD-ALIGN D1／§4.1-9），所以 rc.53 沒有 `tests/contract/reports/` 報告；先前的 rc.44 依據是[完整契約報告](../tests/contract/reports/v1.0.0-rc.44_3947d2b08d08.json)。執行 `python3 -B tests/contract/gate_check.py --base-ref origin/main` 檢查共用站的映像配對，再以正式私有 Helm 測試（`test_prod_uses_the_staging_proven_relay_image`）核對正式與 staging values 渲染出相同的 relay 摘要。另須實測正式私有網路、憑證及計費。
 
 ## 元件與資料流
 
@@ -36,7 +36,7 @@ python3 -B -m unittest discover -s scripts/tests -p 'test_token_plan_*chart.py'
 |---|---|
 | Odoo web 至 HTTPS 邊界 | 只接受上表對應環境的 server Pod。Service 443 轉往 8443。Odoo 的出站權限另在 CD 管理。 |
 | HTTPS 邊界至 relay | 只轉送帶 Authorization 的 `POST /v1/chat/completions`。New API 驗證 token。拒絕額外路徑和查詢參數，關閉 Nginx 轉送重試，保留 `X-Oneapi-Request-Id`。 |
-| relay 至儲存 | 單一 rc.44 master，只可連本 release 的 PostgreSQL、Valkey 和叢集 DNS。預設不接共用 New API、管理代理、Cloudflare 或 LiteLLM。 |
+| relay 至儲存 | 單一 rc.53 master，只可連本 release 的 PostgreSQL、Valkey 和叢集 DNS。預設不接共用 New API、管理代理、Cloudflare 或 LiteLLM。 |
 | relay 至供應商 | 無授權出口。仍需另案加入只指向專用供應商轉接服務的規則與限額。Nginx 關閉重試只保證此一層。 |
 
 ## 實際部署前

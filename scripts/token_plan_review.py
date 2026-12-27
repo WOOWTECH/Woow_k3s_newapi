@@ -34,6 +34,13 @@ COST_FIELDS = {
     "basis_verified",
 }
 RELAY_BASIS_FIELDS = {"relay_version", "relay_billing_mode"}
+# Relay versions whose text_ratio settlement expected_quotas() reproduces.
+# v1.0.0-rc.44: the original basis. v1.0.0-rc.53 (production relay upgrade,
+# PROD-ALIGN A2, owner decision 2026-12-26): upstream service/text_quota.go
+# between 633b4c5 (rc.44) and 0143253 (rc.53) only adds Claude cache-token
+# billability and the 12h cache-write ratio; the prompt/cached/output path and
+# its half-up rounding are unchanged. Any other version stays unverified.
+VERIFIED_RELAY_VERSIONS = ("v1.0.0-rc.44", "v1.0.0-rc.53")
 MILLION = 1_000_000
 
 
@@ -240,7 +247,7 @@ def review_row(row, debit, issue, case, incomplete):
         if cost is None or not cost["basis_verified"]:
             gaps.append("cost_basis_unverified")
         elif (
-            cost.get("relay_version") != "v1.0.0-rc.44"
+            cost.get("relay_version") not in VERIFIED_RELAY_VERSIONS
             or cost.get("relay_billing_mode") != "text_ratio"
         ):
             gaps.append("relay_billing_basis_unverified")

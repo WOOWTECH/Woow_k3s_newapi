@@ -6,8 +6,9 @@ publicUrl: https://token-plan-https.new-api-token-plan-prod.svc.cluster.local
 newapi:
   image:
     repository: docker.io/calciumion/new-api
-    tag: v1.0.0-rc.44
-    digest: sha256:67bf271602177ff31bbb4b34f20d5f33003d3108514bd23412cff66498c05a84
+    tag: v1.0.0-rc.53
+    digest: sha256:23e75ce025da34f2cbb9e5f232fb5ee8db511e01d9ccc600771cf9e2e53cec3f
+    pullPolicy: IfNotPresent
   trustedProxies: 127.0.0.1/32
   env:
     ERROR_LOG_ENABLED: "false"

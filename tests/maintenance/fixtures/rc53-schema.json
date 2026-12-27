@@ -1,0 +1,19 @@
+{
+  "tag": "v1.0.0-rc.53",
+  "models": {
+    "log": {
+      "source": "https://raw.githubusercontent.com/QuantumNous/new-api/v1.0.0-rc.53/model/log.go",
+      "sha256": "e8546604652e3f005c1d33f0b1157e6d5b4eede37d4489734859d3efab269d46",
+      "created_at_declaration": "CreatedAt         int64  `json:\"created_at\" gorm:\"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type\"`",
+      "sql_type": "bigint",
+      "unit": "unix_seconds"
+    },
+    "audit_log": {
+      "source": "https://raw.githubusercontent.com/QuantumNous/new-api/v1.0.0-rc.53/model/audit_log.go",
+      "sha256": "1b9db892b78a45b6ea86f425aab1aef4678c5bef5f36363d1ac173551672b554",
+      "created_at_declaration": "CreatedAt  int64      `json:\"created_at\" gorm:\"type:bigint;index:idx_audit_user_time,priority:2;index:idx_audit_token_time,priority:2;index;index:idx_audit_time_event,priority:1\"`",
+      "sql_type": "bigint",
+      "unit": "unix_seconds"
+    }
+  }
+}

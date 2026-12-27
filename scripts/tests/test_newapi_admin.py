@@ -65,7 +65,7 @@ class FakeNewAPI:
             "SMTPFrom": "noreply@example.com",
         })
         self.status = {
-            "version": "v1.0.0-rc.44", "quota_per_unit": 500000, "password_login_enabled": True,
+            "version": na.INVARIANTS_FOR_VERSION, "quota_per_unit": 500000, "password_login_enabled": True,
             "turnstile_check": False, "password_login_encryption_enabled": False, "enable_batch_update": False,
             "enable_data_export": True, "register_enabled": False, "self_use_mode_enabled": False,
             "quota_display_type": "CUSTOM", "custom_currency_exchange_rate": 32, "checkin_enabled": False,
@@ -511,7 +511,7 @@ class TestSnapshot(Base):
         self.assertNotIn("nap_", text)
         snap = json.loads(text)
         self.assertEqual(sorted(snap["_snapshot"]["redacted"]), ["SMTPAccount", "SomeNote", "WorkerUrl"])
-        self.assertEqual(snap["_snapshot"]["version"], "v1.0.0-rc.44")
+        self.assertEqual(snap["_snapshot"]["version"], na.INVARIANTS_FOR_VERSION)
         self.assertEqual(snap["_snapshot"]["server_address"], STG)
         self.assertEqual(sorted(snap["_snapshot"]["excluded"]), sorted(na.NEVER_WRITE))
         for k in na.NEVER_WRITE:

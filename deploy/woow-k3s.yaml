@@ -7,8 +7,12 @@ publicUrl: https://newapi.woowtech.io
 # 2026-12-24 21:53 +08). Multi-arch index digest; cosign keyless-signed by
 # QuantumNous/new-api (scripts/verify-image.sh v1.0.0-rc.53).
 # Schema change is additive only (quota_data 2 columns, tokens 1 column,
-# 2 indexes); rollback = delete this block + helm upgrade (or helm rollback),
-# then flush Valkey auth:*/token:*/user:* (see RUNBOOK A-rc53).
+# 2 indexes); rollback = set this block to rc.44 (tag v1.0.0-rc.44, digest
+# sha256:67bf271602177ff31bbb4b34f20d5f33003d3108514bd23412cff66498c05a84) +
+# helm upgrade (or helm rollback), then flush Valkey auth:*/token:*/user:*
+# (see RUNBOOK A-rc53). Since chart/values.yaml moved to rc.53 too, deleting
+# this block no longer rolls back; it stays until A1 is DONE and is removed in
+# a separate cleanup PR.
 newapi:
   image:
     repository: docker.io/calciumion/new-api
