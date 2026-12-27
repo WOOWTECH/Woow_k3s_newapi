@@ -16,12 +16,27 @@ new-api, P8 2026-12-27 their ratios, P9 the disabled channel): they are left
 out of the plan entirely, so no channel spec can serve them and
 apply-pricing never writes their ratios back (it leaves models outside the
 plan alone).
+
+"member" holds the member-six short names (PROD-ALIGN B; Odoo profile
+member-six-20261222-v1). They are not LiteLLM svc203 model names: the
+short-name channel maps each to its apikey-<name> deployment, so their ratios
+are fixed here (cost x 1.24 markup; GroupRatio.default is 1), copied from the
+final table newapi_ratios.json "api_key" (874cad4d, coordination 2026-12-27
+10:22 Q12) and equal to staging. Only the four that production serves.
 """
 import json, sys
 models = json.load(open(sys.argv[1]))
 by = {m["name"]: m for m in models}
 SUB = ("chatgpt/", "toypark1234/", "apporo/")
 RETIRED = {"qwen3-4b-aicoder", "qwen3-4b-cluster1"}  # free-trial only; trial removed
+# short name: (ModelRatio, CompletionRatio, CacheRatio)
+MEMBER = {
+    "opus": (2.48, 5, 0.05),
+    "sonnet": (1.24, 5, 0.05),
+    "deepseek-pro": (0.8184, 3, 1),
+    "deepseek-flash": (0.186, 4, 1),
+}
+MEMBER_SOURCE = "member-six short name; newapi_ratios.json api_key (cost x 1.24), PROD-ALIGN B3"
 api, internal, unpriced = [], [], []
 ratio, comp, cache, src = {}, {}, {}, {}
 def setp(name, i, o, cr, origin):
@@ -46,7 +61,10 @@ for m in models:
     else:
         api.append(n)
         setp(n, m["in"], m["out"], m["cache_read"], "LiteLLM cost")
-json.dump({"api": sorted(api), "internal": sorted(internal), "unpriced": sorted(unpriced),
+for n, (r, c, cr) in MEMBER.items():
+    assert n not in by and n not in ratio, f"{n}: a short name must not be a LiteLLM model name"
+    ratio[n], comp[n], cache[n], src[n] = r, c, cr, MEMBER_SOURCE
+json.dump({"api": sorted(api), "member": sorted(MEMBER), "internal": sorted(internal), "unpriced": sorted(unpriced),
            "ModelRatio": ratio, "CompletionRatio": comp, "CacheRatio": cache, "source": src},
           open(sys.argv[2], "w"), ensure_ascii=False, indent=1)
-print(len(api), "api", len(internal), "internal", len(unpriced), "unpriced")
+print(len(api), "api", len(MEMBER), "member", len(internal), "internal", len(unpriced), "unpriced")

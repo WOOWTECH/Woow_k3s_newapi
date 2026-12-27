@@ -425,7 +425,8 @@ def check_settings_guard():
     sa = st.SettingsAdmin(c, target="stg", **quiet)
     with sa.temporary_json_member("GroupRatio", "free", 1):
         assert json.loads(c.live["GroupRatio"])["free"] == 1
-        assert json.loads(c.live["GroupRatio"])["default"] == 1.3, "the member flip dropped the other groups"
+        assert json.loads(c.live["GroupRatio"])["default"] == declared["GroupRatio"]["default"], \
+            "the member flip dropped the other groups"
     assert st.NA.same(declared["GroupRatio"], c.live["GroupRatio"]), "not restored to the declared value"
     assert sa.flipped == ["GroupRatio"]
     assert len(c.puts) == 2 and c.status_calls == 5, "status must be checked before option read and both PUTs"

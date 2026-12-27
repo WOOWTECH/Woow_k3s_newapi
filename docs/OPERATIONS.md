@@ -54,7 +54,7 @@ kubectl apply -f deploy/litellm-from-newapi-ingress.yaml   # LiteLLM 那邊放�
 | 檔案 | 內容 | 套用 |
 |---|---|---|
 | `deploy/settings.json`（stg 再疊 `deploy/settings-stg.json`，後面的檔案優先） | 系統選項；`_` 開頭的 key 是註解 | `apply-settings` |
-| `deploy/pricing/pricing-plan.json` | 模型清單（`api`、`internal`；LiteLLM 成本 0、不賣的列在 `unpriced`；免費試用的兩個自架 Qwen 已隨試用移除，不在 plan 裡）與倍率，`scripts/build_pricing.py` 由 LiteLLM 成本產生 | `apply-pricing` |
+| `deploy/pricing/pricing-plan.json` | 模型清單（`api`、`member`（member-six 的 4 個短名，倍率固定寫在 `build_pricing.py`）、`internal`；LiteLLM 成本 0、不賣的列在 `unpriced`；免費試用的兩個自架 Qwen 已隨試用移除，不在 plan 裡）與倍率，`scripts/build_pricing.py` 由 LiteLLM 成本產生 | `apply-pricing` |
 | `deploy/pricing/channels.json` | 渠道（分組、用 plan 的哪份模型清單、選填的 `param_override`）；沒有 `free` 分組的渠道；LiteLLM 金鑰不在檔案裡 | `apply-channels` |
 
 目前重點：
@@ -62,7 +62,7 @@ kubectl apply -f deploy/litellm-from-newapi-ingress.yaml   # LiteLLM 那邊放�
 - 關閉所有自助註冊與第三方登入（帳號只由 PaaS 開）
 - 新使用者、邀請、簽到贈額全部為 0／關閉（GHSA-8r8v 計費溢位要先有餘額才打得動）
 - 關閉效能保護（它讀整台節點的 CPU／記憶體／磁碟，節點忙時會讓所有請求 503）
-- 重試 2 次、自動停用／恢復渠道（恢復只在定時渠道測試或〔測試所有渠道〕裡發生，而定時測試沒開：停用的渠道要手動啟用，見〈已知限制〉）
+- 不重試（`RetryTimes` 0，FASTLANE C14：重送上游可能重複扣點；與 stg 相同）、預扣倍率 1.6（`quota_setting.pre_consume_multiplier`，rc.53 起才有這個 key）、自動停用／恢復渠道（恢復只在定時渠道測試或〔測試所有渠道〕裡發生，而定時測試沒開：停用的渠道要手動啟用，見〈已知限制〉）
 - 關閉 JS 任務外掛（外掛讀得到渠道 key）
 - 加價、分組（免費試用已移除，沒有 `free` 分組）、限流與顯示單位：見〈PaaS 依賴的設定不變量〉
 
@@ -135,7 +135,7 @@ PaaS「AI 模型」分頁假設 new-api 長這個樣子。依 DESIGN §4.4 I8，
 | 範圍 | key（rc.44 `GET /api/option/` 的實際名稱） | 必須是 | 為什麼 |
 |---|---|---|---|
 | 分組 | `UserUsableGroups` | key 剛好 `default` | `internal` 不能讓一般帳號選；`free` 已隨免費試用移除（PROD-ALIGN D，正式站 2026-12-26 P7） |
-| | `GroupRatio` | `default` = 1.3；不得有 `free`；任何分組都不得為 0 | D5 加價；倍率 0 的分組等於免費 |
+| | `GroupRatio` | `default` = 1；不得有 `free`；任何分組都不得為 0 | member-six（Odoo `llm_pricing_profile` member-six-20261222-v1）要求 1，否則 fail closed；加價（成本 ×1.24）在 plan `member` 的模型倍率裡（原 D5 的 1.3 已不用）；倍率 0 的分組等於免費 |
 | | `GroupGroupRatio` | `{}` | `/api/pricing` 與計費都會套用它 |
 | | `group_ratio_setting.group_special_usable_group` | 只有 `-:` 移除項（`deploy/settings.json` 為 `{}`） | 新增項會讓某個使用者分組多選得到一個分組；原本的 `free_blocked`（LLM-10 試用備援）已隨免費試用移除 |
 | 計費 | `quota_setting.enable_free_model_pre_consume` | `false` | 維持原值；因此倍率 0 的模型對所有人都免費，付費分組只能提供有價格的模型 |
@@ -155,10 +155,10 @@ PaaS「AI 模型」分頁假設 new-api 長這個樣子。依 DESIGN §4.4 I8，
 另外檢查：
 
 - 匿名 `/api/status`（I2 契約 C22）：`quota_per_unit=500000`、`password_login_enabled=true`、`turnstile_check=false`、`password_login_encryption_enabled=false`、`enable_batch_update=false`、`enable_data_export=true`、`register_enabled=false`、`self_use_mode_enabled=false`。`verify-settings` 再比對 `quota_display_type`、`custom_currency_exchange_rate`、`checkin_enabled` 的實際生效值（選項清單不一定跟記憶體同步，例如 `DisplayInCurrencyEnabled` 只改記憶體裡的顯示類型）與 `version`。
-- `GET /api/pricing`：**實際生效的**分組倍率（`group_ratio`）default 1.3、沒有 free；可選分組剛好 default；每個分組提供的每個模型價格都大於 0（`ModelRatio` 或 `ModelPrice` 是 0 的模型，rc.44 在任何分組都當免費模型、不計費，`relay/helper/price.go`；所以 plan 不賣 LiteLLM 成本 0 的模型，列在 `pricing-plan.json` 的 `unpriced`）；沒有任何模型由 `free` 分組提供；plan 的付費模型都由 `default` 提供（付費渠道被自動停用時這一項也會失敗）。
+- `GET /api/pricing`：**實際生效的**分組倍率（`group_ratio`）default 1、沒有 free；可選分組剛好 default；每個分組提供的每個模型價格都大於 0（`ModelRatio` 或 `ModelPrice` 是 0 的模型，rc.44 在任何分組都當免費模型、不計費，`relay/helper/price.go`；所以 plan 不賣 LiteLLM 成本 0 的模型，列在 `pricing-plan.json` 的 `unpriced`）；沒有任何模型由 `free` 分組提供；plan 的付費模型都由 `default` 提供（付費渠道被自動停用時這一項也會失敗）。
 - 這個回應是以呼叫者的身分算的：rc.44 會把呼叫者自己的分組（描述 `User group`）加進 `usable_group`、並套用 `GroupGroupRatio[呼叫者的分組]`。`verify-settings` 忽略前者；後者因為 `GroupGroupRatio` 必須是空的而不影響。所以結果等於分組 `default` 的租戶看到的樣子（PaaS 的租戶都在 `default`，I7）。
 - plan 的模型不得有 `ModelPrice` 固定價格，也不得在 `billing_setting.billing_mode` 設計費公式（`tiered_expr` 會整個蓋過倍率；rc.44 內建的公式只有 `gpt-6-astra`、`gpt-image-2*` 這些不在 plan 的名稱）。
-- **生效的倍率以 `/api/pricing` 的 `group_ratio` 為準**，不是選項清單。不要讀 `group_ratio_setting.group_ratio`、`group_ratio_setting.group_group_ratio`：rc.44 啟動時匯出的是內建預設值（`{"default":1,"svip":1,"vip":1}`、`{"vip":{"edit_this":0.9}}`），不會跟著 `GroupRatio`／`GroupGroupRatio` 改（stg 2026-10-17 實測）；更不要寫它們（見〈設定即程式碼〉的 `get-options --snapshot`）：寫了以後選項清單照樣顯示 1.3，只有 `/api/pricing` 看得出來。PaaS 的 I8 也要比對 `/api/pricing` 的 `group_ratio`（DESIGN §7.1）。
+- **生效的倍率以 `/api/pricing` 的 `group_ratio` 為準**，不是選項清單。不要讀 `group_ratio_setting.group_ratio`、`group_ratio_setting.group_group_ratio`：rc.44 啟動時匯出的是內建預設值（`{"default":1,"svip":1,"vip":1}`、`{"vip":{"edit_this":0.9}}`），不會跟著 `GroupRatio`／`GroupGroupRatio` 改（stg 2026-10-17 實測）；更不要寫它們（見〈設定即程式碼〉的 `get-options --snapshot`）：寫了以後選項清單照樣顯示宣告值，只有 `/api/pricing` 看得出來。PaaS 的 I8 也要比對 `/api/pricing` 的 `group_ratio`（DESIGN §7.1）。
 
 **改之前先通知 PaaS**：上表任何一項（含加價、匯率、限流、分組）要改，順序是：
 
@@ -553,7 +553,7 @@ Job 耗時及鎖等待；retention 期間 `/v1/chat/completions` 正常；新舊
 - 兩個渠道共用 LiteLLM 金鑰 `newapi-litellm`（US$5 預算）；base URL 走叢集內 `svc-a8389061-litellm.paas-ws-32e92be2.svc.cluster.local:4000`。
 - vLLM 渠道固定 6 條 `converter: none` 路由：Chat／Messages／Responses 原樣轉給 LiteLLM。
 - `internal` 不在 `UserUsableGroups`：只有自身分組是 `internal` 的帳號用得到，一般帳號建 token 也選不到。
-- 模型倍率＝LiteLLM 成本（倍率 1＝US$2／百萬 token），加價放在 `GroupRatio.default`。
+- 模型倍率（倍率 1＝US$2／百萬 token）：plan `api` 的長名稱＝LiteLLM 成本；member-six 的 4 個短名（plan `member`：opus 2.48／5／0.05、sonnet 1.24／5／0.05、deepseek-pro 0.8184／3／1、deepseek-flash 0.186／4／1，依序是 ModelRatio／CompletionRatio／CacheRatio）＝成本 ×1.24，和 stg 相同。`GroupRatio.default` 是 1，不另外加價（2026-12 以前是 1.3，正式站早已是 1）。短名由另一個 type 1 渠道提供（`channels.json` 的 `_comment_member`，PROD-ALIGN B3 建立，不歸 `apply-channels` 管）。
 - 固定倍率不會跟著 OpenRouter 浮動價走（實測 DeepSeek V4.1 Flash 少收 56%）；要定期重算或把加價抓寬。
 - 帳號只由管理員建立；加額度用 `POST /api/user/manage {"action":"add_quota","mode":"add"}`（有稽核紀錄）。
 

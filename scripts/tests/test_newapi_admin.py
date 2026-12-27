@@ -591,13 +591,28 @@ class TestVerify(Base):
         self.assertFails("ModelRequestRateLimitCount")
 
     def test_markup(self):
-        self.fake.options["GroupRatio"] = '{"default":1.2,"internal":1}'
-        fails = self.assertFails("GroupRatio")
-        self.assertTrue(any("markup" in f for f in fails))
+        for value in ('{"default":1.2,"internal":1}', '{"default":1.3,"internal":1}'):  # 1.3 = the old D5 markup
+            self.fake.options["GroupRatio"] = value
+            fails = self.assertFails("GroupRatio")
+            self.assertTrue(any("markup" in f for f in fails), (value, fails))
+
+    def test_member_short_name_ratios(self):
+        """The four member-six short names are priced like staging (B9); a live
+        ratio that differs, or a missing one (before B3), is a pricing failure."""
+        self.assertEqual(sorted(PLAN["member"]), ["deepseek-flash", "deepseek-pro", "opus", "sonnet"])
+        want = {"opus": (2.48, 5, 0.05), "sonnet": (1.24, 5, 0.05),
+                "deepseek-pro": (0.8184, 3, 1), "deepseek-flash": (0.186, 4, 1)}
+        for m, (r, c, cr) in want.items():
+            self.assertEqual((PLAN["ModelRatio"][m], PLAN["CompletionRatio"][m], PLAN["CacheRatio"][m]), (r, c, cr), m)
+        ratios = json.loads(self.fake.options["ModelRatio"])
+        del ratios["opus"]
+        self.fake.options["ModelRatio"] = json.dumps(ratios)
+        fails = self.assertFails("pricing ModelRatio")
+        self.assertTrue(any("opus" in f for f in fails), fails)
 
     def test_free_group_comes_back(self):
         """The free trial was removed (PROD-ALIGN D): any trace of group free fails."""
-        self.fake.options["GroupRatio"] = '{"default":1.3,"internal":1,"free":0}'
+        self.fake.options["GroupRatio"] = '{"default":1,"internal":1,"free":0}'
         fails = self.assertFails("no-free-group")
         self.assertTrue(any("free trial was removed" in f for f in fails))
         # selectable again: the effective ratio in /api/pricing shows it too
@@ -610,7 +625,7 @@ class TestVerify(Base):
         self.assertFails("usable-groups")
 
     def test_zero_ratio_group(self):
-        self.fake.options["GroupRatio"] = '{"default":1.3,"internal":0}'
+        self.fake.options["GroupRatio"] = '{"default":1,"internal":0}'
         fails = self.assertFails("no-free-group")
         self.assertTrue(any("ratio 0 on ['internal']" in f for f in fails), fails)
 
@@ -638,12 +653,14 @@ class TestVerify(Base):
         self.assertFails("group-group-ratio")
 
     def test_live_group_ratio_reset_through_stale_key(self):
-        """GroupRatio still reads 1.3 while the in-memory map was replaced:
-        only the effective ratio in /api/pricing shows it."""
-        self.fake.live_group_ratio = {"default": 1, "svip": 1, "vip": 1}  # PUT group_ratio_setting.group_ratio
+        """GroupRatio still reads the declared value while the in-memory map was
+        replaced: only the effective ratio in /api/pricing shows it. (The rc.44
+        built-in export {"default":1,"svip":1,"vip":1} now has the declared
+        default 1, so a replacing PUT with another default is simulated.)"""
+        self.fake.live_group_ratio = {"default": 1.3, "svip": 1, "vip": 1}  # PUT group_ratio_setting.group_ratio
         fails = self.assertFails("group_ratio")
         self.assertFalse(any("invariant" in f for f in fails), fails)  # every option still looks right
-        self.assertTrue(any("effective default = 1" in f for f in fails))
+        self.assertTrue(any("effective default = 1.3" in f for f in fails))
 
     def test_special_usable_groups_only_remove(self):
         for value, needle in (('{"default":{"+:internal":"x"}}', "adds groups"),
@@ -771,7 +788,7 @@ class TestOffline(Base):
         self.assertIn("markup", out)
 
     def test_free_group_declared_again_fails(self):
-        for changes, needle in (({"GroupRatio": {"default": 1.3, "internal": 1, "free": 0}}, "no-free-group"),
+        for changes, needle in (({"GroupRatio": {"default": 1, "internal": 1, "free": 0}}, "no-free-group"),
                                 ({"UserUsableGroups": {"default": "預設", "free": "免費試用"}}, "usable-groups"),
                                 ({"ModelRequestRateLimitGroup": {"free": [10, 120]}}, "rate-limit-group")):
             rc, out, _ = self.offline(self.mutated(**changes))
@@ -834,11 +851,13 @@ class TestApply(Base):
         puts = {r[3]["key"]: r[3]["value"] for r in self.calls("PUT", "/api/option/")}
         self.assertEqual(len(puts), len(self.calls("PUT", "/api/option/")))  # each key once
         self.assertEqual(puts["ServerAddress"], STG)  # later layer wins
-        self.assertEqual(puts["GroupRatio"], '{"default": 1.3, "internal": 1}')
+        self.assertEqual(puts["GroupRatio"], '{"default": 1, "internal": 1}')
+        self.assertEqual(puts["RetryTimes"], 0)
+        self.assertEqual(puts["quota_setting.pre_consume_multiplier"], 1.6)
         self.assertEqual(puts["UserUsableGroups"], '{"default": "預設"}')
         self.assertEqual(puts[na.SPECIAL_USABLE_KEY], '{}')
         self.assertIs(puts["RegisterEnabled"], False)
-        self.assertEqual(self.fake.options["ModelRequestRateLimitGroup"], '{}')
+        self.assertEqual(self.fake.options["ModelRequestRateLimitGroup"], '{"default": [60, 60]}')
         self.assertEqual(self.verify()[0], 0)
 
     def test_apply_settings_snapshot_first_and_reports_failures(self):
@@ -848,7 +867,7 @@ class TestApply(Base):
         self.assertEqual(rc, 1)
         self.assertIn("FAIL payment_setting.compliance_confirmed", out)
         self.assertEqual(self.fake.options["RetryTimes"], "3")
-        self.assertEqual(na.load_json(snap)["RetryTimes"], "2")
+        self.assertEqual(na.load_json(snap)["RetryTimes"], "0")  # the declared value before the bad write
 
     def test_apply_pricing_merges_and_backs_up(self):
         ratios = {"some/other-model": 5, "openai/gpt-6-sol": 99}

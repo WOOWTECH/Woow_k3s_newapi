@@ -496,7 +496,10 @@ def take_snapshot(c, path, opts=None, keys=None):
 # this constant and deploy/settings.json are updated together; the offline
 # check also fails while chart/values.yaml pins another newapi.image.tag.
 INVARIANTS_FOR_VERSION = "v1.0.0-rc.44"
-MARKUP = 1.3                  # DECISIONS D5: GroupRatio.default
+# GroupRatio.default. member-six (Odoo llm_pricing_profile member-six-20261222-v1)
+# requires 1 and fails closed otherwise; the markup is in the model ratios
+# (pricing-plan.json "member", cost x 1.24). Was 1.3 under DECISIONS D5.
+MARKUP = 1
 POINTS_PER_USD = 32           # DECISIONS D5: R, never changes
 # Narrow non-price repair. Set the exchange rate before selecting CUSTOM so
 # an old rate is not briefly used with the new display type. No caller input,
@@ -582,7 +585,7 @@ def _(o):
     return None if g == USABLE_GROUPS else f"groups {sorted(g)}"
 
 
-@invariant("markup", ["GroupRatio"], f"GroupRatio.default == {MARKUP} (D5)")
+@invariant("markup", ["GroupRatio"], f"GroupRatio.default == {MARKUP} (member-six; markup is in the model ratios)")
 def _(o):
     r = o_obj(o, "GroupRatio")
     return None if close(r.get("default"), MARKUP) else f"GroupRatio.default = {r.get('default')!r}"
