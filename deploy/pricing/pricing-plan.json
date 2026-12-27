@@ -28,6 +28,12 @@
   "z-ai/glm-5.3",
   "z-ai/glm-5.3-flash"
  ],
+ "member": [
+  "deepseek-flash",
+  "deepseek-pro",
+  "opus",
+  "sonnet"
+ ],
  "internal": [
   "apporo/gpt-5.6-luna",
   "apporo/gpt-5.6-sol",
@@ -116,7 +122,11 @@
   "anthropic/claude-haiku-5.5": 0.05,
   "google/gemini-4-argon": 1.0,
   "moonshotai/kimi-k3": 0.225,
-  "mistralai/mistral-large-4-0": 0.34
+  "mistralai/mistral-large-4-0": 0.34,
+  "opus": 2.48,
+  "sonnet": 1.24,
+  "deepseek-pro": 0.8184,
+  "deepseek-flash": 0.186
  },
  "CompletionRatio": {
   "chatgpt/gpt-5.5": 5.0,
@@ -167,7 +177,11 @@
   "anthropic/claude-haiku-5.5": 5.0,
   "google/gemini-4-argon": 5.0,
   "moonshotai/kimi-k3": 33.333333,
-  "mistralai/mistral-large-4-0": 3.073529
+  "mistralai/mistral-large-4-0": 3.073529,
+  "opus": 5,
+  "sonnet": 5,
+  "deepseek-pro": 3,
+  "deepseek-flash": 4
  },
  "CacheRatio": {
   "chatgpt/gpt-5.5": 0.1,
@@ -218,7 +232,11 @@
   "anthropic/claude-haiku-5.5": 0.1,
   "google/gemini-4-argon": 0.05,
   "moonshotai/kimi-k3": 0.622222,
-  "mistralai/mistral-large-4-0": 0.102941
+  "mistralai/mistral-large-4-0": 0.102941,
+  "opus": 0.05,
+  "sonnet": 0.05,
+  "deepseek-pro": 1,
+  "deepseek-flash": 1
  },
  "source": {
   "chatgpt/gpt-5.5": "subscription; priced as openai/gpt-6-sol",
@@ -282,6 +300,10 @@
   "anthropic/claude-haiku-5.5": "LiteLLM cost",
   "google/gemini-4-argon": "LiteLLM cost",
   "moonshotai/kimi-k3": "LiteLLM cost",
-  "mistralai/mistral-large-4-0": "LiteLLM cost"
+  "mistralai/mistral-large-4-0": "LiteLLM cost",
+  "opus": "member-six short name; newapi_ratios.json api_key (cost x 1.24), PROD-ALIGN B3",
+  "sonnet": "member-six short name; newapi_ratios.json api_key (cost x 1.24), PROD-ALIGN B3",
+  "deepseek-pro": "member-six short name; newapi_ratios.json api_key (cost x 1.24), PROD-ALIGN B3",
+  "deepseek-flash": "member-six short name; newapi_ratios.json api_key (cost x 1.24), PROD-ALIGN B3"
  }
 }
