@@ -1,284 +1,376 @@
-"""F01-F12 — free-tier limits (〔FREE〕§7; DESIGN §8.3).
+"""F01-F12 — the AI free trial is gone (owner decision 2026-12-25; PROD-ALIGN D7, PR-1).
 
-These exercise the relay (``/v1``) against the self-hosted Qwen and the
-ModelRequestRateLimit behaviour. One user serves them all (``f_consumer``:
-one UP, one trial key, one paid key, one batch reveal — 5 CT in total); the
-per-user buckets are shared, so each test first waits for the free token
-bucket to refill (``wait_full``, ~60 s) instead of making a new user.
+Until 2026-12 these ids pinned the free tier (〔FREE〕§7): a ``group: free``
+trial key on the self-hosted Qwen, 10 requests per minute, ratio 0. The trial
+was removed from the PaaS (f19, ``woow_paas_platform`` 18.0.2.0.66), from
+new-api's options (GroupRatio, UserUsableGroups, ModelRequestRateLimitGroup and
+group_special_usable_group lose ``free``; deploy/settings*.json follow in PR-0)
+and from newapi-proxy (27363b67: 403 ``denied`` ``free_group_removed``). The
+ids now pin the reverse, i.e. what the PaaS relies on now that nothing is free:
 
-new-api-stg also backs the owner's aimodels demo, so the tests that change
-shared state are ``disruptive`` (NEWAPI_CONTRACT_DISRUPTIVE=1, announced
-window, run last): F02/F05-counter-example/F09 flip a global setting
-(settings.py restores the *declared* value and the session runs
-verify-settings), F11 restarts Valkey.
+  F01  live options carry no free group, and neither do deploy/settings*.json
+  F02  proxy: POST /api/token/ with group free -> 403 denied free_group_removed, nothing created
+  F03  proxy: PUT /api/token/ with group free -> 403 denied free_group_removed, the key unchanged
+  F04  proxy: group=free on the four log routes -> 403 denied free_group_removed
+  F05  a paid key cannot reach the retired free model; the wallet does not move
+  F06  a leftover free key can still be disabled through the proxy (status_only)
+  F07  paid: the per-minute cap is the declared one
+  F08  new-api itself refuses to relay for a leftover free key (403); wallet unchanged
+  F09  /api/pricing and /api/user/self/groups show no free group or free model
+  F10  TrustQuotaUSD=0 overdraft measurement (paid; unchanged by the removal)
+  F11  Valkey restart: the paid rate limit comes back (no lasting 500)
+  F12  Redis keys: no ``:free`` bucket; a paid request uses the declared bucket
 
-F06 pins only the new-api primitives the PaaS daily meter (LLM-10) stands on:
-it reports ``known_partial``. F10 is a measurement for LLM-12b / NA-08 with
-its own model, opt-in and spend cap.
+``denied`` and not ``policy`` matters (F02-F04): PaaS releases before the
+removal open their platform-wide circuit on one 403 ``policy`` but take
+``denied`` as an expected business answer, and the proxy may switch before
+every PaaS site runs the removal release.
+
+F08 is why the proxy switch (D7) may come last: once GroupRatio has no
+``free``, new-api's TokenAuth (``middleware/auth.go``) refuses a ``free`` key at
+relay time, although AddToken still stores one (neither rc.44 nor rc.53 checks
+the group there). The leftover keys F06/F08 use are made directly at new-api,
+never through the proxy, and are deleted with their user.
+
+Nothing here flips a setting any more. F01/F07/F12 only read the options
+(settings PAT, ``GET /api/option/``). F10 (real upstream spend) and F11 (Valkey
+restart) stay ``disruptive``.
 """
 from __future__ import annotations
 
 import concurrent.futures
+import json
+import math
 import threading
 import time
 
 import pytest
 
 from . import relay
-from .ids import KNOWN_PARTIAL
+from .proxy_reasons import FREE_GROUP_REMOVED
 from .redact import assert_secret_shape
 
 pytestmark = pytest.mark.usefixtures("lab")
 
 POINT = 15625  # quota per point (D5)
-LONG_PROMPT = [{"role": "user", "content": "Count from 1 to 4000, separated by single spaces. "
-                                            "Output only the numbers, nothing else."}]
-
-
-def _free(fc, relay_base, cfg, **kw):
-    r = relay.chat(relay_base, fc.trial_key, cfg.free_model, max_tokens=kw.pop("max_tokens", 1), **kw)
-    fc.touched()
-    return r
+FREE = "free"
+SPECIAL_USABLE = "group_ratio_setting.group_special_usable_group"
+#: The options that used to carry the free group (DESIGN §1.3.3, 〔FREE〕§2).
+FREE_GROUP_OPTIONS = ("GroupRatio", "UserUsableGroups", "ModelRequestRateLimitGroup", SPECIAL_USABLE)
+RATE_LIMIT_OPTIONS = ("ModelRequestRateLimitCount", "ModelRequestRateLimitSuccessCount",
+                      "ModelRequestRateLimitGroup")
+#: The PaaS group every paid key and user is in (proxy policy.PAAS_USER_GROUPS).
+PAID_GROUP = "default"
 
 
 @pytest.fixture
 def fc(f_consumer):
-    assert_secret_shape(f_consumer.trial_key, length=48, what="trial key")
+    assert_secret_shape(f_consumer.free_key, length=48, what="legacy free key")
     assert_secret_shape(f_consumer.paid_key, length=48, what="paid key")
-    f_consumer.wait_full()
     return f_consumer
 
 
 # --------------------------------------------------------------------------- #
-#  F01 balance-0 trial key works; log quota=0 group=free; max_tokens cap      #
+#  helpers                                                                    #
+# --------------------------------------------------------------------------- #
+def _obj(value):
+    """An object option as a dict: live values are JSON text, declared ones parsed."""
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return {}
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def _free_members(key, obj):
+    """Where ``free`` still shows up in one of FREE_GROUP_OPTIONS (names only)."""
+    if key == SPECIAL_USABLE:
+        # the trial fallback was free_blocked -> {"-:free": ""}
+        bad = sorted(g for g in obj if FREE in str(g))
+        bad += sorted(f"{g}/{m}" for g, members in obj.items() if isinstance(members, dict)
+                      for m in members if str(m).split(":")[-1] == FREE)
+        return bad
+    return sorted(g for g in obj if str(g) in (FREE, "free_blocked"))
+
+
+def _paid_limits(declared):
+    """(total, success, own_bucket) for group default from the declared settings.
+
+    rc.53 (middleware/model-rate-limit.go): a group with its own
+    ModelRequestRateLimitGroup entry is counted on its own keys with its own
+    [total, success]; any other group shares the global Count / SuccessCount."""
+    group = _obj(declared.get("ModelRequestRateLimitGroup")) or {}
+    if PAID_GROUP in group:
+        total, success = group[PAID_GROUP]
+        return int(total), int(success), True
+    return (int(declared.get("ModelRequestRateLimitCount") or 0),
+            int(declared.get("ModelRequestRateLimitSuccessCount") or 0), False)
+
+
+def _live_matches_declared(settings_reader, keys):
+    from .settings import NA
+
+    live = settings_reader.live()
+    declared = settings_reader.declared
+    drift = [k for k in keys if k not in declared or k not in live or not NA.same(declared[k], live[k])]
+    assert not drift, (f"new-api-stg differs from deploy/settings*.json on {drift}: "
+                       "restore stg (or merge the settings PR) before a gate run")
+    return declared
+
+
+def _assert_removed(r, what):
+    assert (r.status == 403 and r.proxy_error == "denied" and r.reason == FREE_GROUP_REMOVED), \
+        f"{what}: expected 403 denied {FREE_GROUP_REMOVED}, got {r}"
+
+
+def _user_send(client, t, method, path, **kw):
+    """A ``user`` request for the suite's proxy tenant with its UP (CRON or WEB key)."""
+    return client.send(method, path, identity="user", client_ip=t.ip, authorization="Bearer " + t.up, **kw)
+
+
+def _tenant_tokens(t):
+    return (t.user.up_client(t.up).get("/api/token/?p=1&page_size=100").data or {}).get("items") or []
+
+
+def _legacy_free_trial_body(t, name):
+    """The exact key PaaS releases with the free trial asked for
+    (newapi_client.free_trial_token_body: Qwen only, remain_quota 1)."""
+    return t.token_body(name, group=FREE, remain_quota=1, unlimited_quota=False,
+                        expired_time=int(time.time()) + 90 * 86400, model_limits_enabled=True,
+                        model_limits="qwen3-4b-aicoder,qwen3-4b-cluster1")
+
+
+# --------------------------------------------------------------------------- #
+#  F01 the options carry no free group (live and declared)                    #
 # --------------------------------------------------------------------------- #
 @pytest.mark.contract_id("F01")
-def test_f01_free_trial_works(cfg, admin, relay_base, fc):
-    fc.set_wallet(admin, 0)
-    r = _free(fc, relay_base, cfg)
-    assert r.ok, f"free relay at balance 0: {r.error_summary()}"
-    time.sleep(2)
-    logs = admin.get(f"/api/log/?type=2&username={fc.user.username}&p=1&page_size=10")
-    items = (logs.data or {}).get("items") or []
-    assert items, "no consume log"
-    assert items[0].get("quota") == 0 and items[0].get("group") == "free", \
-        f"consume log quota={items[0].get('quota')} group={items[0].get('group')}"
-    assert fc.quota() == 0, "the wallet moved"
-
-
-@pytest.mark.slow
-@pytest.mark.contract_id("F01")
-def test_f01_free_channel_caps_max_tokens(cfg, relay_base, fc, slow, contract_metric, contract_partial):
-    """U18: the free channel's param_override {"max_tokens": 2048}
-    (deploy/pricing/channels.json) — does it cap / overwrite the client's value?"""
-    big = _free(fc, relay_base, cfg, max_tokens=8192, messages=LONG_PROMPT, timeout=240)
-    assert big.ok, f"long free request: {big.error_summary()}"
-    small = _free(fc, relay_base, cfg, max_tokens=4, messages=LONG_PROMPT, timeout=240)
-    assert small.ok, f"short free request: {small.error_summary()}"
-    obs = {"client_8192": {"completion_tokens": big.completion_tokens, "finish_reason": big.finish_reason},
-           "client_4": {"completion_tokens": small.completion_tokens, "finish_reason": small.finish_reason}}
-    obs["override_replaces_client_value"] = bool(small.completion_tokens and small.completion_tokens > 4)
-    contract_metric("U18", obs)
-    assert isinstance(big.completion_tokens, int), "no usage.completion_tokens"
-    assert big.completion_tokens <= 2048, f"param_override did not cap max_tokens: {big.completion_tokens} > 2048"
-    if big.finish_reason != "length" and big.completion_tokens < 2000:
-        contract_partial(f"the model stopped by itself at {big.completion_tokens} tokens "
-                         f"({big.finish_reason}); the 2048 cap was not exercised")
+def test_f01_no_free_group_in_the_options(settings_reader):
+    live = settings_reader.live()
+    declared = settings_reader.declared
+    problems = []
+    for key in FREE_GROUP_OPTIONS:
+        if key not in live:
+            problems.append(f"{key} is not returned by GET /api/option/")
+            continue
+        obj = _obj(live[key])
+        if obj is None:
+            problems.append(f"live {key} is not a JSON object")
+            continue
+        bad = _free_members(key, obj)
+        if bad:
+            problems.append(f"live {key} still has {bad}")
+        dobj = _obj(declared.get(key, {}))
+        bad = _free_members(key, dobj or {})
+        if bad:
+            problems.append(f"deploy/settings*.json {key} still declares {bad} (PR-0)")
+    # not vacuous: the paid group is still there and sellable
+    ratios = _obj(live.get("GroupRatio")) or {}
+    if PAID_GROUP not in ratios:
+        problems.append(f"live GroupRatio has no {PAID_GROUP!r} (got {sorted(ratios)})")
+    if PAID_GROUP not in (_obj(live.get("UserUsableGroups")) or {}):
+        problems.append(f"live UserUsableGroups has no {PAID_GROUP!r}")
+    assert not problems, "; ".join(problems)
 
 
 # --------------------------------------------------------------------------- #
-#  F02 control: enable_free_model_pre_consume=true -> 403 (disruptive)        #
+#  F02 proxy: a free key cannot be created (CRON and WEB key)                 #
 # --------------------------------------------------------------------------- #
-@pytest.mark.disruptive
 @pytest.mark.contract_id("F02")
-def test_f02_pre_consume_control(cfg, admin, relay_base, fc, settings_admin):
-    fc.set_wallet(admin, 0)
-    with settings_admin.temporary("quota_setting.enable_free_model_pre_consume", True):
-        time.sleep(2)
-        r = _free(fc, relay_base, cfg)
-        assert r.status == 403, f"pre-consume on, balance 0: expected 403, got {r.error_summary()}"
-    time.sleep(2)
-    fc.wait_full()
-    assert _free(fc, relay_base, cfg).ok, "the free relay did not come back after the restore"
+def test_f02_proxy_refuses_free_key_creation(proxy_user, proxy_web, fixture_sink):
+    t = proxy_user
+    names = []
+    for label, client in (("cron", t.p), ("web", proxy_web)):
+        for shape in ("trial", "plain"):
+            name = t.wp_name()
+            names.append(name)
+            body = _legacy_free_trial_body(t, name) if shape == "trial" else t.token_body(name, group=FREE)
+            r = _user_send(client, t, "POST", "/api/token/", body=body)
+            _assert_removed(r, f"POST /api/token/ group free ({shape} body, {label} key)")
+            if label == "cron" and shape == "trial":
+                fixture_sink.capture("proxy_denied_free_group_removed", r, route="token.create")
+    leaked = [it.get("id") for it in _tenant_tokens(t) if it.get("name") in names]
+    t.user.relay_tokens.update(i for i in leaked if i)  # the user's cleanup deletes them
+    assert not leaked, f"a refused free key was created anyway (ids {leaked})"
 
 
 # --------------------------------------------------------------------------- #
-#  F03 25 in a row: exactly the 10-burst passes, then 429; +6 s one more      #
+#  F03 proxy: no key can be moved into group free                             #
 # --------------------------------------------------------------------------- #
 @pytest.mark.contract_id("F03")
-def test_f03_per_minute_cap(cfg, relay_base, fc, contract_metric):
-    t0 = time.time()
-    results = []
-    for _ in range(25):
-        results.append(_free(fc, relay_base, cfg).status)
-    elapsed = time.time() - t0
-    passed = results.count(200)
-    others = [s for s in results if s not in (200, 429)]
-    contract_metric("F03", {"passed": passed, "elapsed_s": round(elapsed, 1)})
-    assert not others, f"non-429 failures {others}"
-    assert results[:10] == [200] * 10, f"the first 10 did not all pass: {results[:10]}"
-    # token bucket: 10 at once, then 1 per 6 s (count=10, D=1 min)
-    assert passed <= 10 + int(elapsed // 6), f"{passed} passed in {elapsed:.1f}s: the burst is not 10"
-    assert 429 in results, "never hit 429"
-
-
-@pytest.mark.slow
-@pytest.mark.contract_id("F03")
-def test_f03_refill_after_6s(cfg, relay_base, fc, slow):
-    for _ in range(12):
-        _free(fc, relay_base, cfg)
-    assert _free(fc, relay_base, cfg).status == 429, "bucket not empty after 12"
-    time.sleep(7)
-    assert _free(fc, relay_base, cfg).ok, "no refill after 7s"
+def test_f03_proxy_refuses_moving_a_key_to_free(proxy_user, proxy_web):
+    t = proxy_user
+    name = t.wp_name()
+    created = _user_send(proxy_web, t, "POST", "/api/token/", body=t.token_body(name))
+    assert created.status == 200 and created.success is True, f"paid key via the proxy: {created}"
+    item = next((it for it in _tenant_tokens(t) if it.get("name") == name), None)
+    assert item and item.get("id"), "the paid key is not in the list"
+    tid = item["id"]
+    t.user.relay_tokens.add(tid)
+    try:
+        assert item.get("group") == PAID_GROUP, f"paid key created in group {item.get('group')!r}"
+        for label, client in (("cron", t.p), ("web", proxy_web)):
+            body = json.loads(t.token_body(name, group=FREE))
+            body["id"] = tid
+            r = _user_send(client, t, "PUT", "/api/token/", body=body)
+            _assert_removed(r, f"PUT /api/token/ group free ({label} key)")
+        after = next((it for it in _tenant_tokens(t) if it.get("id") == tid), None)
+        assert after and after.get("group") == PAID_GROUP, \
+            f"the key moved out of {PAID_GROUP!r}: {after.get('group') if after else 'gone'}"
+    finally:
+        r = t.user.up_client(t.up).delete(f"/api/token/{tid}")
+        if r.success is True:
+            t.user.relay_tokens.discard(tid)
 
 
 # --------------------------------------------------------------------------- #
-#  F04 50 concurrent: at most 10 let through (atomic), the rest 429           #
+#  F04 proxy: group=free on the log routes                                    #
 # --------------------------------------------------------------------------- #
 @pytest.mark.contract_id("F04")
-def test_f04_concurrent_cap(cfg, relay_base, fc, contract_metric):
-    t0 = time.time()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=50) as ex:
-        statuses = list(ex.map(lambda _: relay.chat(relay_base, fc.trial_key, cfg.free_model, max_tokens=1).status,
-                               range(50)))
+def test_f04_proxy_refuses_free_log_filters(proxy_cron, proxy_user, proxy_web):
+    t = proxy_user
+    since = str(int(time.time()) - 3600)
+    for path in ("/api/log/", "/api/log/stat"):  # the free-tier meter cron (ap)
+        r = proxy_cron.send("GET", path, identity="ap",
+                            query_pairs=[("type", "2"), ("group", FREE), ("start_timestamp", since)])
+        _assert_removed(r, f"ap GET {path}?group=free")
+    for path in ("/api/log/self", "/api/log/self/stat"):  # the member page's "recent free calls"
+        for label, client in (("cron", t.p), ("web", proxy_web)):
+            r = _user_send(client, t, "GET", path, query_pairs=[("group", FREE)])
+            _assert_removed(r, f"user GET {path}?group=free ({label} key)")
+    # control: the paid group's filter still goes through
+    ok = proxy_cron.send("GET", "/api/log/", identity="ap", query_pairs=[("type", "2"), ("group", PAID_GROUP)])
+    assert ok.status == 200 and not ok.proxy_error, f"ap GET /api/log/?group=default: {ok}"
+    ok = _user_send(proxy_web, t, "GET", "/api/log/self", query_pairs=[("group", PAID_GROUP)])
+    assert ok.status == 200 and not ok.proxy_error, f"user GET /api/log/self?group=default: {ok}"
+
+
+# --------------------------------------------------------------------------- #
+#  F05 a paid key cannot reach the retired free model                         #
+# --------------------------------------------------------------------------- #
+@pytest.mark.contract_id("F05")
+def test_f05_paid_key_cannot_reach_the_retired_free_model(cfg, admin, relay_base, fc):
+    fc.set_wallet(admin, 20 * POINT)
+    before = fc.quota()
+    r = relay.chat(relay_base, fc.paid_key, cfg.free_model, max_tokens=1)
     fc.touched()
-    elapsed = time.time() - t0
-    ok = statuses.count(200)
-    contract_metric("F04", {"passed": ok, "elapsed_s": round(elapsed, 1)})
-    assert ok >= 1, f"nothing passed (is the free upstream up?): {sorted(set(statuses))}"
-    assert ok <= 10 + int(elapsed // 6), f"{ok} of 50 passed: the total bucket is not atomic"
-    assert all(s in (200, 429) for s in statuses), f"non-429 failures: {sorted(set(statuses) - {200, 429})}"
+    assert r.status in (400, 403, 404, 503), \
+        f"paid key -> retired free model {cfg.free_model}: expected a refusal, got {r.error_summary()}"
+    time.sleep(2)
+    assert fc.quota() == before, "the wallet moved for a refused request"
 
 
 # --------------------------------------------------------------------------- #
-#  F05 bypass stays closed; the counter-example reopens it                    #
-# --------------------------------------------------------------------------- #
-def _bypass_minute(cfg, relay_base, fc, seconds=60):
-    """Free requests as fast as they come back, a paid junk-model request
-    every second, for ``seconds``; returns free passes."""
-    stop = time.time() + seconds
-    passes = []
-
-    def junk():
-        while time.time() < stop:
-            relay.chat(relay_base, fc.paid_key, "no-such-model-contract", max_tokens=1)
-            time.sleep(1)
-
-    t = threading.Thread(target=junk, daemon=True)
-    t.start()
-    while time.time() < stop:
-        if _free(fc, relay_base, cfg).ok:
-            passes.append(time.time())
-        time.sleep(0.2)  # a 429 comes back at once: do not hammer
-    t.join(timeout=10)
-    return len(passes)
-
-
-@pytest.mark.slow
-@pytest.mark.contract_id("F05")
-def test_f05_no_bypass_with_safe_config(cfg, relay_base, fc, slow, contract_metric):
-    passed = _bypass_minute(cfg, relay_base, fc)
-    contract_metric("F05", {"safe_config_free_per_minute": passed})
-    # 10 burst + one per 6 s: at most 19-20 in any 60 s (〔FREE〕§2.5)
-    assert passed <= 20, f"free passed {passed} in 60s with paid junk interleaved: the bypass is open"
-
-
-@pytest.mark.disruptive
-@pytest.mark.slow
-@pytest.mark.contract_id("F05")
-def test_f05_counterexample_reopens_bypass(cfg, relay_base, fc, settings_admin, slow, contract_metric):
-    with settings_admin.temporary_json_member("ModelRequestRateLimitGroup", "default", [600, 600]):
-        time.sleep(2)
-        passed = _bypass_minute(cfg, relay_base, fc)
-    contract_metric("F05", {"counterexample_free_per_minute": passed})
-    assert passed > 25, f"default:[600,600] did not reopen the bypass (free passed {passed} in 60s)"
-
-
-# --------------------------------------------------------------------------- #
-#  F06 daily-cap primitives (the meter itself: LLM-10)                        #
+#  F06 a leftover free key can still be disabled through the proxy            #
 # --------------------------------------------------------------------------- #
 @pytest.mark.contract_id("F06")
-def test_f06_daily_cap_primitives(cfg, admin, relay_base, fc, contract_partial):
-    if not cfg.have_paid_model:
-        pytest.skip("NEWAPI_CONTRACT_PAID_MODEL unset (a paid log proves the group filter)")
-    contract_partial(KNOWN_PARTIAL["F06"])
-    fc.set_wallet(admin, 20 * POINT)
-    assert _free(fc, relay_base, cfg).ok, "free relay"
-    paid = relay.chat(relay_base, fc.paid_key, cfg.paid_model, max_tokens=1)
-    assert paid.ok, f"paid relay: {paid.error_summary()}"
-    time.sleep(3)
-    q = f"/api/log/?type=2&username={fc.user.username}&p=1&page_size=100"
-    free_items = (admin.get(q + "&group=free").data or {}).get("items") or []
-    all_items = (admin.get(q).data or {}).get("items") or []
-    assert free_items and all(it.get("group") == "free" for it in free_items), "group=free returned other groups"
-    assert any(it.get("group") == "default" for it in all_items), "the paid log is missing"
-    assert len(free_items) < len(all_items), "group=free did not filter (same count as unfiltered)"
-    # the meter's hand: status_only disable -> relay 401; enable -> 200
-    upc = fc.upc
-    assert upc.put("/api/token/?status_only=1", {"id": fc.trial_id, "status": 2}).success is True
+def test_f06_leftover_free_key_can_still_be_disabled(proxy_user, proxy_web):
+    """PaaS releases before the removal disable trial keys with status_only
+    (the meter cron); that path must keep working for keys made back then."""
+    t = proxy_user
+    tid = t.user.make_legacy_free_key(t.up)
     try:
-        time.sleep(1)
-        r = _free(fc, relay_base, cfg)
-        assert r.status == 401, f"disabled trial key: {r.error_summary()}"
+        for label, client in (("cron", t.p), ("web", proxy_web)):
+            for status in (2, 1):
+                r = _user_send(client, t, "PUT", "/api/token/", query_pairs=[("status_only", "true")],
+                               body={"id": tid, "status": status})
+                assert r.status == 200 and r.success is True and not r.proxy_error, \
+                    f"status_only {status} of a leftover free key ({label} key): {r}"
+                item = next((it for it in _tenant_tokens(t) if it.get("id") == tid), None)
+                assert item and item.get("status") == status, \
+                    f"status_only {status} ({label} key) did not stick: {item.get('status') if item else 'gone'}"
+        # leave it disabled, as the PaaS would
+        r = _user_send(t.p, t, "PUT", "/api/token/", query_pairs=[("status_only", "true")],
+                       body={"id": tid, "status": 2})
+        assert r.status == 200 and r.success is True, f"final disable: {r}"
     finally:
-        assert upc.put("/api/token/?status_only=1", {"id": fc.trial_id, "status": 1}).success is True
-    time.sleep(1)
-    fc.wait_full()
-    assert _free(fc, relay_base, cfg).ok, "the re-enabled trial key does not work"
+        r = t.user.up_client(t.up).delete(f"/api/token/{tid}")
+        if r.success is True:
+            t.user.relay_tokens.discard(tid)
 
 
 # --------------------------------------------------------------------------- #
-#  F07 paid: the 121st success per minute starts 429                          #
+#  F07 paid: the per-minute cap is the declared one                           #
 # --------------------------------------------------------------------------- #
 @pytest.mark.slow
 @pytest.mark.contract_id("F07")
-def test_f07_paid_success_cap(cfg, admin, relay_base, fc, slow, contract_metric):
+def test_f07_paid_cap_is_the_declared_one(cfg, admin, relay_base, fc, settings_reader, slow, contract_metric):
     if not cfg.have_paid_model:
         pytest.skip("NEWAPI_CONTRACT_PAID_MODEL unset")
-    fc.set_wallet(admin, 60 * POINT)  # ~130 one-token calls of the cheapest model
-    time.sleep(61)  # the success list (shared with free successes) must be empty
+    declared = _live_matches_declared(settings_reader, RATE_LIMIT_OPTIONS)
+    total, success, own = _paid_limits(declared)
+    caps = [c for c in (total, success) if c > 0]
+    assert caps, "the declared settings put no per-minute cap on group default"
+    cap = min(caps)
+    calls = cap + 16
+    fc.set_wallet(admin, max(20, math.ceil(calls * 60 / 136) + 5) * POINT)  # ~2.2 calls per point
+    time.sleep(61)  # the per-user window must be empty
     t0 = time.time()
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
         statuses = list(ex.map(lambda _: relay.chat(relay_base, fc.paid_key, cfg.paid_model, max_tokens=1).status,
-                               range(136)))
+                               range(calls)))
     elapsed = time.time() - t0
-    # rc.44 keeps one success list per user for every group: the next test's
-    # wait_full must wait this burst out too, or the free key gets the paid 429.
     fc.touched()
     ok, limited = statuses.count(200), statuses.count(429)
     other = sorted(set(statuses) - {200, 429})
-    contract_metric("F07", {"ok": ok, "429": limited, "other": other, "elapsed_s": round(elapsed, 1)})
-    assert elapsed < 60, f"136 calls took {elapsed:.0f}s: the window was not exercised"
+    # the token bucket (total) refills total per minute; the success list does not
+    refill = int(elapsed * total / 60) if total > 0 else 0
+    ceiling = min(success if success > 0 else math.inf, total + refill if total > 0 else math.inf)
+    contract_metric("F07", {"declared_total": total, "declared_success": success, "own_bucket": own,
+                            "calls": calls, "ok": ok, "429": limited, "other": other,
+                            "elapsed_s": round(elapsed, 1)})
+    assert elapsed < 60, f"{calls} calls took {elapsed:.0f}s: the window was not exercised"
     assert not other, f"non-429 failures {other} (wallet / upstream?)"
-    # the success list is not a hard cap under concurrency: up to 12 in flight
-    assert 120 <= ok <= 132 and limited >= 1, f"success cap not at 120 (ok={ok}, 429={limited})"
+    # up to 12 in flight: the success list is not a hard cap under concurrency
+    assert cap <= ok <= ceiling + 12 and limited >= 1, \
+        f"paid cap not the declared {cap} (total {total}, success {success}): ok={ok}, 429={limited}"
 
 
 # --------------------------------------------------------------------------- #
-#  F08 trial -> paid model 403; paid -> Qwen 503                              #
+#  F08 new-api refuses to relay for a leftover free key                       #
 # --------------------------------------------------------------------------- #
 @pytest.mark.contract_id("F08")
-def test_f08_cross_group_denied(cfg, relay_base, fc):
-    if not cfg.have_paid_model:
-        pytest.skip("NEWAPI_CONTRACT_PAID_MODEL unset")
-    r = relay.chat(relay_base, fc.trial_key, cfg.paid_model, max_tokens=1)
-    assert r.status == 403, f"trial key -> paid model: {r.error_summary()}"
-    r = relay.chat(relay_base, fc.paid_key, cfg.free_model, max_tokens=1)
-    assert r.status == 503, f"paid key -> Qwen: {r.error_summary()}"
-
-
-# --------------------------------------------------------------------------- #
-#  F09 fuse: GroupRatio.free=1 -> 403, wallet unchanged (disruptive)          #
-# --------------------------------------------------------------------------- #
-@pytest.mark.disruptive
-@pytest.mark.contract_id("F09")
-def test_f09_fuse(cfg, relay_base, fc, settings_admin):
+def test_f08_newapi_refuses_a_leftover_free_key(cfg, admin, relay_base, fc):
+    item = fc.token(fc.free_id)
+    assert item and item.get("group") == FREE, "the leftover key is not stored in group free"
+    fc.set_wallet(admin, 20 * POINT)
     before = fc.quota()
-    with settings_admin.temporary_json_member("GroupRatio", "free", 1):
-        time.sleep(2)
-        r = _free(fc, relay_base, cfg)
-        assert r.status == 403, f"fuse did not blow: {r.error_summary()}"
-    assert fc.quota() == before, "the wallet moved (the trial key's remain_quota 1 must block first)"
+    models = [cfg.free_model] + ([cfg.paid_model] if cfg.have_paid_model else [])
+    for model in models:
+        r = relay.chat(relay_base, fc.free_key, model, max_tokens=1)
+        assert r.status == 403, f"leftover free key -> {model}: expected 403, got {r.error_summary()}"
+    fc.touched()
+    time.sleep(2)
+    assert fc.quota() == before, "the wallet moved for a refused free key"
+
+
+# --------------------------------------------------------------------------- #
+#  F09 the user-facing views show no free group                               #
+# --------------------------------------------------------------------------- #
+@pytest.mark.contract_id("F09")
+def test_f09_pricing_and_groups_show_no_free(cfg, fc, proxy_user):
+    r = fc.upc.get("/api/pricing")
+    assert r.success is True and isinstance(r.data, list), f"/api/pricing: {r}"
+    body = r.body
+    usable = body.get("usable_group") or {}
+    ratios = body.get("group_ratio") or {}
+    assert FREE not in usable and FREE not in ratios, \
+        f"/api/pricing still offers free (usable {sorted(usable)}, ratios {sorted(ratios)})"
+    assert PAID_GROUP in usable and PAID_GROUP in ratios, "/api/pricing lost the paid group"
+    free_sold = sorted(it.get("model_name") for it in r.data if FREE in (it.get("enable_groups") or []))
+    assert not free_sold, f"models still sold in group free: {free_sold[:10]}"
+    retired = [it for it in r.data if it.get("model_name") == cfg.free_model]
+    assert not retired, f"the retired free model {cfg.free_model} is still listed for {retired[0].get('enable_groups')}"
+    assert any(PAID_GROUP in (it.get("enable_groups") or []) for it in r.data), "no paid model listed at all"
+    # the member page reads the user's selectable groups through the proxy
+    t = proxy_user
+    g = _user_send(t.p, t, "GET", "/api/user/self/groups")
+    assert g.status == 200 and g.success is True, f"/api/user/self/groups via the proxy: {g}"
+    groups = g.data if isinstance(g.data, dict) else {}
+    assert FREE not in groups, f"/api/user/self/groups still offers free: {sorted(groups)}"
 
 
 # --------------------------------------------------------------------------- #
@@ -298,7 +390,8 @@ def test_f10_overdraft_measurement(cfg, lab, relay_base, slow, disruptive, contr
     """200+ concurrent requests to the model with the highest output price
     from a user with a 10-point wallet; how far below 0 does it end up
     (TrustQuotaUSD=0 pre-consumes input only, 〔FREE〕§5.2)? Shared LiteLLM
-    svc203 load and real spend: disruptive window, own opt-in, spend cap."""
+    svc203 load and real spend: disruptive window, own opt-in, spend cap.
+    Paid only: the free-trial removal did not change it."""
     from .users import create_test_user
 
     if not (cfg.f10_confirm and cfg.f10_model):
@@ -358,29 +451,42 @@ def test_f10_overdraft_measurement(cfg, lab, relay_base, slow, disruptive, contr
 
 
 # --------------------------------------------------------------------------- #
-#  F11 Valkey restart: counters reset; 500s during the restart (disruptive)   #
+#  F11 Valkey restart: the paid rate limit comes back (disruptive)            #
 # --------------------------------------------------------------------------- #
 @pytest.mark.disruptive
 @pytest.mark.contract_id("F11")
-def test_f11_valkey_restart(cfg, kube, relay_base, fc, disruptive, contract_metric, fixture_sink):
+def test_f11_valkey_restart(cfg, kube, relay_base, fc, settings_reader, disruptive, contract_metric, fixture_sink):
+    """new-api loads the token-bucket script once per process and then only
+    EVALSHAs it; the chart makes Valkey load the same script on every start
+    (templates/valkey.yaml). Without that, every request of a group with a
+    total cap 500s ``rate_limit_check_failed`` after a Valkey restart until
+    new-api restarts. Since the free trial is gone the paid group is the one
+    with a cap (deploy/settings.json ModelRequestRateLimitGroup)."""
     if kube is None:
         pytest.skip("needs NEWAPI_CONTRACT_KUBECTL")
-    for _ in range(12):
-        _free(fc, relay_base, cfg)
-    assert _free(fc, relay_base, cfg).status == 429, "bucket not empty"
+    if not cfg.have_paid_model:
+        pytest.skip("NEWAPI_CONTRACT_PAID_MODEL unset")
+    declared = _live_matches_declared(settings_reader, RATE_LIMIT_OPTIONS)
+    total, success, own = _paid_limits(declared)
+
+    def paid():
+        return relay.chat(relay_base, fc.paid_key, cfg.paid_model, max_tokens=1, timeout=20)
+
+    fc.wait_full()
+    assert paid().ok, "paid relay before the restart"
     seen, stop, captured = [], threading.Event(), []
 
     def probe():
         while not stop.is_set():
             try:
-                r = relay.chat(relay_base, fc.trial_key, cfg.free_model, max_tokens=1, timeout=20)
+                r = paid()
                 seen.append(r.status)
                 if r.status == 500 and not captured:
                     captured.append(1)
                     fixture_sink.capture("relay_500_valkey_down", r, route="relay")
             except relay.RelayTransportError:
                 seen.append(-1)
-            time.sleep(0.5)
+            time.sleep(1.5)  # stay well under the paid cap
 
     t = threading.Thread(target=probe, daemon=True)
     t.start()
@@ -392,28 +498,40 @@ def test_f11_valkey_restart(cfg, kube, relay_base, fc, disruptive, contract_metr
         time.sleep(8)
         stop.set()
         t.join(timeout=30)
+    fc.touched()
     contract_metric("F11", {"restart_s": round(time.time() - t0, 1), "probe_requests": len(seen),
                             "probe_500": seen.count(500), "probe_transport": seen.count(-1),
-                            "probe_429": seen.count(429), "probe_200": seen.count(200)})
-    fc.wait_full()
-    assert _free(fc, relay_base, cfg).ok, "the free relay does not work after the Valkey restart"
+                            "probe_429": seen.count(429), "probe_200": seen.count(200),
+                            "declared_total": total, "declared_success": success, "own_bucket": own})
+    after = [paid().status for _ in range(3)]
+    assert after == [200, 200, 200], \
+        f"the paid relay after the Valkey restart: {after} (500 = the rate-limit script was not reloaded)"
 
 
 # --------------------------------------------------------------------------- #
-#  F12 Redis key format (rc.44: shared rateLimit:<uid>; per-group after 45fbb149f)
+#  F12 Redis keys: no free bucket; the paid request uses the declared one      #
 # --------------------------------------------------------------------------- #
 @pytest.mark.contract_id("F12")
-def test_f12_redis_key_format(cfg, kube, relay_base, fc):
+def test_f12_redis_key_format(cfg, kube, relay_base, fc, settings_reader):
     if kube is None:
         pytest.skip("needs NEWAPI_CONTRACT_KUBECTL (valkey-cli)")
-    assert _free(fc, relay_base, cfg).ok, "free relay"
+    if not cfg.have_paid_model:
+        pytest.skip("NEWAPI_CONTRACT_PAID_MODEL unset")
+    declared = _live_matches_declared(settings_reader, RATE_LIMIT_OPTIONS)
+    total, success, own = _paid_limits(declared)
+    r = relay.chat(relay_base, fc.paid_key, cfg.paid_model, max_tokens=1)
+    fc.touched()
+    assert r.ok, f"paid relay: {r.error_summary()}"
     time.sleep(1)
     uid = fc.user.id
-    shared, per_group, success = (f"rateLimit:{uid}", f"rateLimit:{uid}:free", f"rateLimit:MRRLS:{uid}")
-    kinds = {k: kube.key_type(k) for k in (shared, per_group, success)}
-    assert kinds[success] == "list", f"success list {success}: {kinds[success]}"
-    if cfg.expect_pergroup:
-        assert kinds[per_group] == "hash", f"post-upgrade per-group bucket {per_group}: {kinds[per_group]}"
-    else:
-        assert kinds[shared] == "hash", f"rc.44 shared total bucket {shared}: {kinds[shared]}"
-        assert kinds[per_group] == "none", f"rc.44 must not have {per_group} (got {kinds[per_group]})"
+    subject = f"{uid}:{PAID_GROUP}" if own else f"{uid}"
+    want = {f"rateLimit:{uid}:{FREE}": "none", f"rateLimit:MRRLS:{uid}:{FREE}": "none"}
+    if success > 0:
+        want[f"rateLimit:MRRLS:{subject}"] = "list"
+    if total > 0:
+        want[f"rateLimit:{subject}"] = "hash"
+    assert any(v != "none" for v in want.values()), \
+        "the declared settings cap group default nowhere: no bucket to look for"
+    got = {k: kube.key_type(k) for k in want}
+    wrong = {k: (got[k], v) for k, v in want.items() if got[k] != v}
+    assert not wrong, f"Redis keys (got, want): {wrong}"

@@ -2,8 +2,10 @@
 
 The report (``conftest.py``) and the self-check (``selfcheck.py``) use this to
 prove every id C01-C27, F01-F12, X01-X09 has at least one collected test. Keep
-it in step with the source contracts: 〔PROV〕§6.3 (C), 〔FREE〕§7 / DESIGN §8.3
-(F), DESIGN §8.3 + extra/newapi-proxy/README.md (X).
+it in step with the source contracts: 〔PROV〕§6.3 (C); for F the free-trial
+removal (owner 2026-12-25, PROD-ALIGN D7 PR-1; it replaced 〔FREE〕§7) and
+extra/newapi-proxy/README.md 〈AI 免費試用已移除〉; DESIGN §8.3 +
+extra/newapi-proxy/README.md (X).
 
 ``KNOWN_PARTIAL`` lists the ids whose full contract cannot be tested here yet,
 with the reason and where the rest is tested. Such an id reports
@@ -41,19 +43,22 @@ CONTRACT_IDS = {
     "C25": "stable error codes list",
     "C26": "length limits (username, display_name, password, token name, PAT name, page_size, 20 PATs)",
     "C27": "a password/group change keeps PATs valid; disabling the user 401s, enabling restores",
-    # F01-F12 — free tier (〔FREE〕§7 / DESIGN §8.3)
-    "F01": "balance-0 trial key 200 OK; log quota=0, group=free; free channel param_override caps max_tokens (U18)",
-    "F02": "control: enable_free_model_pre_consume=true -> 403 (then put it back)",
-    "F03": "25 requests in a row: exactly 10 pass, then 429; +6s one more passes",
-    "F04": "50 concurrent: at most 10 are let through (atomic)",
-    "F05": "bypass: paid junk-model interleave, free still <=19/min; counter-example default:[600,600]",
-    "F06": "daily-cap primitives: group=free success log query, status_only disable -> relay 401, enable -> 200 (meter itself: LLM-10)",
-    "F07": "paid: the 121st success per minute starts 429",
-    "F08": "trial key -> paid model 403; paid key -> Qwen 503",
-    "F09": "fuse: GroupRatio.free=1 -> 403, wallet unchanged (then put it back)",
+    # F01-F12 — the AI free trial is gone (owner 2026-12-25; PROD-ALIGN D7 PR-1). Until
+    # 2026-12 these pinned the free tier (〔FREE〕§7); they now pin its removal.
+    "F01": "live options carry no free group (GroupRatio, UserUsableGroups, MRLG, special usable) and neither do "
+           "deploy/settings*.json",
+    "F02": "proxy: POST /api/token/ with group free (CRON and WEB key) -> 403 denied free_group_removed; nothing created",
+    "F03": "proxy: PUT /api/token/ with group free -> 403 denied free_group_removed; the key stays in its group",
+    "F04": "proxy: group=free on /api/log/, /api/log/stat, /api/log/self, /api/log/self/stat -> 403 denied "
+           "free_group_removed; group=default still passes",
+    "F05": "a paid key cannot reach the retired free model (no 200); the wallet does not move",
+    "F06": "a leftover group-free key can still be disabled through the proxy (status_only, CRON and WEB key)",
+    "F07": "paid: the per-minute success/total cap is the declared one (ModelRequestRateLimit*)",
+    "F08": "new-api refuses to relay for a leftover group-free key (403, TokenAuth group check); wallet unchanged",
+    "F09": "/api/pricing and /api/user/self/groups: no free group; the retired free model is sold in no group",
     "F10": "TrustQuotaUSD=0 overdraft: 200+ concurrent worst-output model, measure per-account overdraft",
-    "F11": "Valkey restart: counters reset; watch for 500s",
-    "F12": "after upgrade, Redis key format rateLimit:<uid>:free",
+    "F11": "Valkey restart: the paid rate limit comes back (no lasting rate_limit_check_failed 500)",
+    "F12": "Redis keys: no rateLimit:<uid>:free bucket; a paid request uses the declared bucket (rc.53 per group)",
     # X01-X09 — proxy contract (DESIGN §8.3)
     "X01": "synthetic IP shows in last_used_ip and session ip",
     "X02": "forged X-Forwarded-For / X-Real-IP is ignored",
@@ -67,10 +72,9 @@ CONTRACT_IDS = {
 }
 
 #: Ids that stay partial by design until another ticket covers the rest.
-KNOWN_PARTIAL = {
-    "F06": "the 5-minute disable, the 00:00 restore and disabled_by=suspend are the PaaS meter cron "
-           "(LLM-10 acceptance); NA-03 pins only the new-api primitives it stands on",
-}
+#: (F06 left this list with the free-trial removal: its new contract is fully
+#: tested here.)
+KNOWN_PARTIAL = {}
 
 #: Parts of a contract that no live request can reach, with the evidence.
 #: They go into the report's notes; they do not make an id partial.

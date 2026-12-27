@@ -228,8 +228,8 @@ PaaS「AI 模型」分頁假設 new-api 長這個樣子。依 DESIGN §4.4 I8，
 
      # (1) 主 run：不影響別人，約 60–80 分鐘（大多在等 CT 視窗與限流桶回滿）
      NEWAPI_CONTRACT_REPORT=/tmp/na03-main.json pytest tests/contract
-     # (2) disruptive 視窗：先通知負責人並約時間——會改全站設定（F02／F05 反例／F09）、重啟 Valkey（F11）、
-     #     殺一個代理 pod（X09）、打 200 並發到共用 LiteLLM（F10）；aimodels demo 的免費試用這段時間不能用
+     # (2) disruptive 視窗：先通知負責人並約時間——會重啟 Valkey（F11）、殺一個代理 pod（X09）、
+     #     打 200 並發到共用 LiteLLM（F10）。免費試用移除後（PR-1）F 測試不再改全站設定
      NEWAPI_CONTRACT_DISRUPTIVE=1 NEWAPI_CONTRACT_F10_CONFIRM=1 NEWAPI_CONTRACT_F10_MODEL=<輸出價最高的模型> \
        NEWAPI_CONTRACT_REPORT=/tmp/na03-disruptive.json pytest tests/contract -m disruptive
      #     X06「上游關閉」：stg 停 1–2 分鐘
