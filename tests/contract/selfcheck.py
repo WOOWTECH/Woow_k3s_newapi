@@ -567,9 +567,55 @@ def check_free_trial_removed():
             raise AssertionError(f"test_free_tier_f.py still calls {node.attr}")
 
 
+#: F tests that make paid relays but must also run alone (``-m disruptive``,
+#: ``-k test_f12``): they top up the F consumer and wait out its window first.
+SELF_CONTAINED_PAID = ("test_f11_valkey_restart", "test_f12_redis_key_format")
+
+
+def _top_level_calls(fn):
+    """(line, col, dotted name) of the calls in ``fn``'s own body, nested defs skipped."""
+    out, todo = [], list(fn.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = (f"{f.value.id}.{f.attr}" if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
+                    else f.id if isinstance(f, ast.Name) else "")
+            out.append((node.lineno, node.col_offset, name))
+        todo.extend(ast.iter_child_nodes(node))
+    return sorted(out)
+
+
+def check_paid_f_tests_self_contained():
+    """D7 sandbox (2026-12-27): F11/F12 relied on F07 for the wallet and F12
+    relayed right after F07's burst (429). Each must call ``fc.set_wallet`` and
+    then ``fc.wait_full`` before its first paid relay."""
+    with open(os.path.join(HERE, "test_free_tier_f.py")) as f:
+        tree = ast.parse(f.read(), filename="test_free_tier_f.py")
+    fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    for name in SELF_CONTAINED_PAID:
+        fn = fns.get(name)
+        assert fn is not None, f"{name} is missing"
+        nested = {n.name for n in fn.body if isinstance(n, ast.FunctionDef)}
+        calls = _top_level_calls(fn)
+
+        def first(pred, calls=calls):
+            return next((pos[:2] for pos in calls if pred(pos[2])), None)
+
+        relay_at = first(lambda c: c == "relay.chat" or c in nested)
+        wallet_at = first(lambda c: c == "fc.set_wallet")
+        wait_at = first(lambda c: c == "fc.wait_full")
+        assert relay_at, f"{name} makes no paid relay"
+        assert wallet_at and wallet_at < relay_at, f"{name}: fc.set_wallet must come before the first paid relay"
+        assert wait_at and wallet_at < wait_at < relay_at, \
+            f"{name}: fc.wait_full must come after the top-up and before the first paid relay"
+
+
 CHECKS = (check_signing, check_scrub, check_fixtures, check_ids_complete, check_config, check_redaction,
           check_budget, check_jwt_resolves_after_pacing, check_settings_guard, check_report, check_committed_reports,
-          check_free_trial_removed)
+          check_free_trial_removed, check_paid_f_tests_self_contained)
 
 
 def main():
