@@ -56,8 +56,21 @@ proxy:
   enabled: true
   replicas: 2
   image:
-    tag: 3947d2b08d0813a2fae9f120e8fa67990f86c4cb
-    digest: sha256:0fdf5e12da8c8fec9d4b1650d2a134d6dc58d1ba86b82d54ea62b8b6fb8ce3bd
+    # PROD-ALIGN D7 (PR-4): same image as staging (deploy/woow-k3s-stg.yaml,
+    # PR-2). Source commit 27363b67 removes the free-trial path (group=free is
+    # refused with 403 denied/free_group_removed; relay mode is the same as
+    # 30406bda). PROXY_FREE_MODELS stays set on purpose: this image only logs
+    # config_warning code=free_models_ignored for it, while the old 3947d2b0
+    # exits 78 on an empty value. proxy.freeModels is removed later (PR-5),
+    # after every proxy runs this image. Gate: the same stg report as PR-2,
+    # tests/contract/reports/v1.0.0-rc.53_27363b676498.json.
+    # Rollback: put the previous pin below back here and helm upgrade.
+    # Previous pins:
+    # 3947d2b08d0813a2fae9f120e8fa67990f86c4cb@sha256:0fdf5e12da8c8fec9d4b1650d2a134d6dc58d1ba86b82d54ea62b8b6fb8ce3bd (call deadlines, circuit-probe recovery; NA-05 activation 2026-10-25)
+    # Change it here, in git — never with helm --set, or the next
+    # `helm upgrade -f deploy/woow-k3s.yaml` rolls back to a different image.
+    tag: 27363b6764984d8340dd0eea3799b9ecb3f403aa
+    digest: sha256:de4521794d7ac403d0c32b60bc40726b431718df2894dccee6fadc9bf6960f1c
   imagePullSecrets:
     - name: newapi-proxy-registry
   patsSecret: newapi-proxy-pats
