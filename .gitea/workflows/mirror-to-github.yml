@@ -33,6 +33,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      # git fetch 放在這一步：掃到的才會等於下一步推出去的，推送前不要再 fetch 一次。
+      - name: Scan for secrets before pushing
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin
+          bash .gitea/secret-scan/scan.sh
+
       - name: Push main and tags to GitHub
         env:
           SSH_KEY: ${{ secrets.GH_MIRROR_SSH_KEY }}
@@ -54,7 +61,6 @@ jobs:
           printf '%s\n' "$GITHUB_HOST_KEY" > ~/.ssh/known_hosts_github
           export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/gh_mirror -o IdentitiesOnly=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_github -o StrictHostKeyChecking=yes"
 
-          git fetch --tags --force origin
           git remote add github "$GITHUB_MIRROR"
           git push github "refs/remotes/origin/main:refs/heads/main"
           git push github --tags
